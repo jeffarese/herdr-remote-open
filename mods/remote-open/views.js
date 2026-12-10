@@ -4,7 +4,7 @@
 // takes a `ui` with the copy's state and its actions, so tests can draw them without Herdr.
 
 import { div, svg, image } from "gpui-kit";
-import { h_flex, v_flex, TextView } from "gpui-base";
+import { h_flex, v_flex, TextView, Scrollbar } from "gpui-base";
 import { theme } from "herdr";
 import { fit, IDLE_MS } from "./model.js";
 
@@ -86,6 +86,7 @@ export function viewer(ui) {
     .child(button(t, "ro-fit", ui.fit ? null : "fit", ui.fit ? "Actual size (1:1)" : "Fit to the window", (cx) => ui.act.toggleFit(cx), ui.fit ? "1:1" : null))
     .child(button(t, "ro-copy", "copy", "Copy image", (cx) => ui.act.copy(cx)))
     .child(button(t, "ro-save", "download", "Save to Downloads", (cx) => ui.act.save(cx)))
+    .when(Boolean(p.terminal), (el) => el.child(button(t, "ro-gallery-btn", "gallery", "All images in this terminal", (cx) => ui.act.gallery(cx))))
     .child(button(t, "ro-open", "external", "Open in its app", (cx) => ui.act.openApp(cx)))
     .child(button(t, "ro-close", "x", "Close (Esc)", (cx) => ui.act.close(cx)));
 
@@ -143,6 +144,7 @@ export function markdownViewer(ui) {
     )
     .child(button(t, "ro-copy", "copy", "Copy the markdown", (cx) => ui.act.copyText(cx)))
     .child(button(t, "ro-save", "download", "Save to Downloads", (cx) => ui.act.save(cx)))
+    .when(Boolean(p.terminal), (el) => el.child(button(t, "ro-gallery-btn", "gallery", "All images in this terminal", (cx) => ui.act.gallery(cx))))
     .child(button(t, "ro-open", "external", "Open in its app", (cx) => ui.act.openApp(cx)))
     .child(button(t, "ro-close", "x", "Close (Esc)", (cx) => ui.act.close(cx)));
 
@@ -182,8 +184,9 @@ export function menu(ui) {
   return v_flex()
     .id("ro-menu")
     .track_focus(ui.handle)
-    .w_full()
+    .size_full()
     .min_h(0)
+    .overflow_y_scroll()
     .p(5)
     .bg(t.popover)
     .text_size(12.8)
@@ -286,19 +289,26 @@ export function gallery(ui) {
     .child(button(t, "ro-reload", "refresh", "Look again", (cx) => ui.act.reload(cx)))
     .child(button(t, "ro-close", "x", "Close (Esc)", (cx) => ui.act.close(cx)));
 
-  const body = stop(
-    div()
-      .id("ro-gallery-body")
-      .flex_1()
-      .min_h(0)
-      .w_full()
-      .overflow_y_scroll()
-      .bg(t.canvas ?? t.background),
-  ).child(
-    tiles.length
-      ? h_flex().w_full().flex_wrap().items_start().gap(8).p(10).children(tiles.map((it, i) => tile(t, it, i, ui)))
-      : div().p(18).text_size(12.5).text_color(t.dim).child(ui.empty ?? ""),
-  );
+  const body = div()
+    .flex_1()
+    .min_h(0)
+    .w_full()
+    .relative()
+    .bg(t.canvas ?? t.background)
+    .child(
+      stop(
+        v_flex()
+          .id("ro-gallery-body")
+          .absolute()
+          .inset_0()
+          .overflow_y_scroll(),
+      ).child(
+        tiles.length
+          ? h_flex().w_full().flex_wrap().items_start().gap(8).p(10).children(tiles.map((it, i) => tile(t, it, i, ui)))
+          : div().p(18).text_size(12.5).text_color(t.dim).child(ui.empty ?? ""),
+      ),
+    )
+    .child(Scrollbar.vertical("ro-gallery-body").absolute().inset_0());
 
   return sideButtons(
     v_flex()

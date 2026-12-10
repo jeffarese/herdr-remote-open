@@ -393,6 +393,26 @@ export function decodeUtf8(bytes) {
 const EXT = [...IMAGE_EXTS, ...MARKDOWN_EXTS].join("|");
 const QUOTED = new RegExp(`(["'\`])((?:file://)?[^"'\`\\n]*?\\.(?:${EXT}))\\1`, "gi");
 const BARE = new RegExp(`(?:file://)?(?:~/|\\.{1,2}/|/)?[A-Za-z0-9._@%+~-]*(?:/[A-Za-z0-9._@%+~-]+)*\\.(?:${EXT})(?![A-Za-z0-9])`, "gi");
+const URL_SPAN = /https?:\/\/[^\s"'\`<>()]+/gi;
+const DIR_QUOTED = /(["'\`])((?:file:\/\/)?[^"'\`\n]+?\/)\1/g;
+const DIR_BARE = /(?:file:\/\/)?(?:~\/|\.{1,2}\/|\/)?[A-Za-z0-9._@%+~-]+(?:\/[A-Za-z0-9._@%+~-]+)*\/(?=$|[\s),;:\]}'"\`]|\.(?:[\s),;:\]}'"\`]|$))/g;
+const DIR_HEADER = /^\s*(?:[-*•]\s+)?((?:~\/|\/)[^"'\`<>|\n]+?):\s*$/;
+
+// Joins rows from Herdr's terminalRows() into text, keeping soft-wrapped lines whole.
+export function joinTerminalRows(rows) {
+  if (!Array.isArray(rows) || !rows.length) return "";
+  let out = "";
+  for (const row of rows) {
+    const cells = row?.cells ?? [];
+    let end = cells.length;
+    while (end > 0 && !cells[end - 1]?.text) end--;
+    let text = "";
+    for (let i = 0; i < end; i++) text += cells[i]?.text || " ";
+    if (row?.wrapped) out += end < cells.length ? `${text} ` : text;
+    else out += `${text}\n`;
+  }
+  return out;
+}
 
 // The path that ends at a bare match and starts at the nearest "/" or "~/" opening a word
 // before it, when spaces lie between: null otherwise.
@@ -408,13 +428,162 @@ function withSpaces(line, at, bare) {
   return null;
 }
 
+// A path wrapped across the end of the previous line onto the start of this one (e.g.
+// "... ~/3D\n  Prints/.../shot.png" or a long path split mid-name).
+function wrappedContinuations(lines, i, at, bare) {
+  if (i <= 0 || lines[i].slice(0, at).trim() !== "" || bare.startsWith("/") || bare.startsWith("~/") || /^file:\/\//i.test(bare)) return [];
+  const prev = lines[i - 1].trimEnd();
+  if (!prev) return [];
+  for (let s = prev.length - 1; s >= 0 && prev.length - s <= 240; s--) {
+    const c = prev[s];
+    if (`"'\`<>|`.includes(c)) return [];
+    const opens = (c === "/" || (c === "~" && prev[s + 1] === "/")) && (s === 0 || /[\s(=:]/.test(prev[s - 1]));
+    if (!opens) continue;
+    const head = prev.slice(s);
+    if (head.startsWith("//") || isViewable(`x${head}`) || /[.,;!?:)]$/.test(head)) return [];
+    if (head.endsWith("/")) return [`${head}${bare}`];
+    return [`${head} ${bare}`, `${head}${bare}`];
+  }
+  return [];
+}
+
+function cleanDir(raw) {
+  let d = raw;
+  if (/^file:\/\//i.test(d)) {
+    try {
+      d = decodeURIComponent(new URL(d).pathname);
+    } catch {
+      return null;
+    }
+  }
+  if (!d || d.startsWith("//") || /^[a-z][a-z0-9+.-]*:/i.test(d) || hasControl(d)) return null;
+  d = d.replace(/\/+$/, "");
+  if (!d || d === "." || d === ".." || d === "~") return null;
+  if (d.startsWith("/")) {
+    d = normalize(d);
+    return d === "/" ? null : d;
+  }
+  if (d.startsWith("~/")) {
+    const rest = normalize(`/${d.slice(2)}`).slice(1);
+    return rest ? `~/${rest}` : null;
+  }
+  return d;
+}
+
+// Explicit directory paths printed on a line (trailing "/" or "ls -R"-style "/dir:" headers),
+// skipping URLs so "https://host/a/" is never mistaken for a folder.
+function lineDirs(line) {
+  const dirs = [];
+  const seen = new Set();
+  const add = (raw) => {
+    const d = cleanDir(raw);
+    if (d && !seen.has(d)) {
+      seen.add(d);
+      dirs.push(d);
+    }
+  };
+  const urls = [...line.matchAll(URL_SPAN)].map((m) => [m.index, m.index + m[0].length]);
+  const inUrl = (at) => urls.some(([a, b]) => at >= a && at < b);
+  const quoted = [];
+  for (const m of line.matchAll(DIR_QUOTED)) {
+    if (inUrl(m.index)) continue;
+    quoted.push([m.index, m.index + m[0].length]);
+    add(m[2]);
+  }
+  for (const m of line.matchAll(DIR_BARE)) {
+    if (inUrl(m.index) || quoted.some(([a, b]) => m.index >= a && m.index < b)) continue;
+    const long = withSpaces(line, m.index, m[0]);
+    if (long) add(long);
+    add(m[0]);
+  }
+  const hdr = line.match(DIR_HEADER);
+  if (hdr) {
+    const d = cleanDir(hdr[1]);
+    if (d && !/\.[A-Za-z0-9]{1,8}$/.test(baseName(d))) add(d);
+  }
+  return dirs;
+}
+
+const indentOf = (line) => {
+  const m = line.match(/^(\s*)/);
+  return m ? m[1].length : 0;
+};
+
+function joinDir(dir, rel) {
+  const cleanRel = rel.replace(/^\.\//, "");
+  if (dir.startsWith("/")) return normalize(`${dir}/${cleanRel}`);
+  if (dir.startsWith("~/")) {
+    const rest = normalize(`/${dir.slice(2)}/${cleanRel}`).slice(1);
+    return rest ? `~/${rest}` : rel;
+  }
+  return `${dir}/${cleanRel}`;
+}
+
+function parentDir(dir) {
+  if (dir.startsWith("/")) {
+    const parts = dir.split("/").filter(Boolean);
+    return parts.length >= 2 ? `/${parts.slice(0, -1).join("/")}` : null;
+  }
+  if (dir.startsWith("~/")) {
+    const parts = dir.slice(2).split("/").filter(Boolean);
+    return parts.length >= 2 ? `~/${parts.slice(0, -1).join("/")}` : null;
+  }
+  return null;
+}
+
+const DIR_LOOKBACK = 60;
+const MAX_CONTEXT_DIRS = 6;
+
+// Recent explicit directories printed above line `i`: ones indented less than line `i` (a parent
+// list item or heading) come first, then other recent directories above, closest first.
+function contextDirsAbove(lines, dirsByLine, i) {
+  const indent = indentOf(lines[i]);
+  const parents = [];
+  const others = [];
+  const seen = new Set();
+  const stop = Math.max(0, i - DIR_LOOKBACK);
+  for (let k = i - 1; k >= stop && seen.size < MAX_CONTEXT_DIRS; k--) {
+    const list = dirsByLine[k];
+    if (!list?.length) continue;
+    const isParent = indentOf(lines[k]) < indent;
+    for (const d of list) {
+      if (seen.has(d)) continue;
+      seen.add(d);
+      (isParent ? parents : others).push(d);
+      if (seen.size >= MAX_CONTEXT_DIRS) break;
+    }
+  }
+  return { parents, others };
+}
+
+function cleanViewable(raw) {
+  let p = raw;
+  if (/^file:\/\//i.test(p)) {
+    try {
+      p = decodeURIComponent(new URL(p).pathname);
+    } catch {
+      return null;
+    }
+  }
+  // "//host/x.png" is the end of a web link, not a file.
+  if (!p || p.startsWith("//") || !isViewable(`x${p}`) || hasControl(p)) return null;
+  if (/^\.[A-Za-z]+$/.test(p)) return null; // a bare ".png" or ".md"
+  return p;
+}
+
 // The image and markdown paths printed in `text`, the most recent first, at most `max`. Relative ones are
-// left relative: the machine they're on resolves them against the terminal's folder, and
-// drops the ones that aren't files there.
+// offered both as printed (for the terminal's folder) and joined with explicit directory headers printed
+// above them; the machine drops whichever aren't files there.
 export function filePaths(text, max = 8) {
   const lines = String(text ?? "").split("\n");
+  const dirsByLine = lines.map(lineDirs);
   const seen = new Set();
   const out = [];
+  const emit = (p) => {
+    if (!p || seen.has(p) || out.length >= max) return;
+    seen.add(p);
+    out.push(p);
+  };
   for (let i = lines.length - 1; i >= 0 && out.length < max; i--) {
     const found = [];
     const spans = [];
@@ -425,6 +594,7 @@ export function filePaths(text, max = 8) {
     // A quoted path's tail ("Shot.png" of "My Shot.png") isn't a path of its own.
     for (const m of lines[i].matchAll(BARE)) {
       if (spans.some(([a, b]) => m.index >= a && m.index < b)) continue;
+      for (const full of wrappedContinuations(lines, i, m.index, m[0])) found.push({ at: m.index + 0.75, path: full });
       // An unquoted path with spaces ("/Users/x/Desktop/Screenshot … at 20.12.45.png") ends in a
       // bare match too: offer the path from where it starts on the line as well, first. The
       // machine keeps whichever is a file.
@@ -434,20 +604,83 @@ export function filePaths(text, max = 8) {
     }
     found.sort((a, b) => b.at - a.at);
     for (const f of found) {
-      let p = f.path;
-      if (/^file:\/\//i.test(p)) {
-        try {
-          p = decodeURIComponent(new URL(p).pathname);
-        } catch {
-          continue;
+      const p = cleanViewable(f.path);
+      if (!p) continue;
+      if (p.startsWith("/") || p.startsWith("~/")) {
+        emit(p);
+      } else {
+        const { parents, others } = contextDirsAbove(lines, dirsByLine, i);
+        const bareName = !p.includes("/");
+        for (const d of parents) {
+          emit(joinDir(d, p));
+          if (bareName) {
+            const up = parentDir(d);
+            if (up) emit(joinDir(up, p));
+          }
+        }
+        emit(p);
+        for (const d of others) {
+          emit(joinDir(d, p));
+          if (bareName) {
+            const up = parentDir(d);
+            if (up) emit(joinDir(up, p));
+          }
         }
       }
-      // "//host/x.png" is the end of a web link, not a file.
-      if (!p || p.startsWith("//") || !isViewable(`x${p}`) || hasControl(p) || seen.has(p)) continue;
-      if (/^\.[A-Za-z]+$/.test(p)) continue; // a bare ".png" or ".md"
+      if (out.length >= max) break;
+    }
+  }
+  return out;
+}
+
+// Candidate paths for a clicked relative path `rel`, resolved against explicit directory headers
+// printed above it in `text` (and any wrapped-line prefix).
+export function contextualCandidates(text, rel) {
+  if (typeof rel !== "string" || !rel || rel.startsWith("/") || rel.startsWith("~/") || hasControl(rel)) return [];
+  const lines = String(text ?? "").split("\n");
+  const dirsByLine = lines.map(lineDirs);
+  const seen = new Set();
+  const out = [];
+  const emit = (p) => {
+    if (p && !seen.has(p)) {
       seen.add(p);
       out.push(p);
-      if (out.length >= max) break;
+    }
+  };
+  const bareName = !rel.includes("/");
+  const findRel = (line) => {
+    let at = line.indexOf(rel);
+    while (at >= 0) {
+      const before = at === 0 ? "" : line[at - 1];
+      if (!before || /[\s"'\`(\[{:=,]/.test(before)) return at;
+      at = line.indexOf(rel, at + 1);
+    }
+    return -1;
+  };
+  let matchedLine = false;
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const idx = findRel(lines[i]);
+    if (idx < 0) continue;
+    matchedLine = true;
+    for (const full of wrappedContinuations(lines, i, idx, rel)) emit(full);
+    const { parents, others } = contextDirsAbove(lines, dirsByLine, i);
+    for (const d of [...parents, ...others]) {
+      emit(joinDir(d, rel));
+      if (bareName) {
+        const up = parentDir(d);
+        if (up) emit(joinDir(up, rel));
+      }
+    }
+  }
+  if (!matchedLine) {
+    for (let i = lines.length - 1; i >= 0; i--) {
+      for (const d of dirsByLine[i]) {
+        emit(joinDir(d, rel));
+        if (bareName) {
+          const up = parentDir(d);
+          if (up) emit(joinDir(up, rel));
+        }
+      }
     }
   }
   return out;
@@ -461,6 +694,13 @@ export const baseName = (path) => path.split("/").filter(Boolean).pop() ?? path;
 // The end of a clicked path that says where in the file, not what it's called: ":12", ":12:3",
 // ":5-12", "#L5", "#L5-L12".
 const COORDS = /(?::\d+(?::\d+)?(?:-\d+(?::\d+)?)?|#L\d+(?:-L?\d+)?)$/;
+
+function cleanClickedFile(link) {
+  let text = typeof link.path === "string" && link.path ? link.path : link.raw;
+  if (typeof text !== "string" || !text || text.length > 4096 || hasControl(text)) return null;
+  if (!opensHere(text)) text = text.replace(COORDS, "");
+  return opensHere(text) ? text : null;
+}
 
 // What a ⌘-click asks of remote-open, or null for a click that stays Herdr's. Ours are the ones
 // in another machine's terminal that this Mac's own opener gets wrong or can't do at all: a page
@@ -477,14 +717,34 @@ export function linkTarget(click) {
     return page?.kind === "web" && loopbackTarget(page.url) ? { kind: "web", machine, url: page.url } : null;
   }
   if (link.kind !== "file") return null;
-  let text = typeof link.path === "string" && link.path ? link.path : link.raw;
-  if (typeof text !== "string" || !text || text.length > 4096 || hasControl(text)) return null;
-  if (!opensHere(text)) text = text.replace(COORDS, "");
-  if (!opensHere(text)) return null;
+  const text = cleanClickedFile(link);
+  if (!text) return null;
   if (text.startsWith("~/")) return { kind: "file", machine, path: text };
   const cwd = typeof src.cwd === "string" && src.cwd.startsWith("/") && !hasControl(src.cwd) ? src.cwd : null;
   const file = classify(text, cwd);
   return file?.kind === "file" ? { kind: "file", machine, path: file.path } : null;
+}
+
+// Enriches a ⌘-click target with its source terminal (for the viewer's gallery button) and
+// original relative path (so a path listed under a printed directory header resolves even when
+// it isn't under cwd, or when cwd is unknown).
+export function linkClick(click) {
+  const src = click?.source;
+  const terminal = typeof src?.terminal === "string" && src.terminal && !hasControl(src.terminal) ? src.terminal : null;
+  const cwd = typeof src?.cwd === "string" && src.cwd.startsWith("/") && !hasControl(src.cwd) ? src.cwd : null;
+  const base = linkTarget(click);
+  if (base) {
+    if (base.kind !== "file") return base;
+    const text = cleanClickedFile(click.link);
+    const isRel = Boolean(text && !text.startsWith("/") && !text.startsWith("~/") && !/^file:\/\//i.test(text));
+    return { ...base, ...(terminal ? { terminal } : {}), ...(cwd ? { cwd } : {}), ...(isRel ? { raw: text } : {}) };
+  }
+  const link = click?.link;
+  const machine = (typeof src?.machine === "string" && src.machine) || splitAddress(terminal ?? "").machine;
+  if (link?.kind !== "file" || !machine || hasControl(machine) || !terminal) return null;
+  const text = cleanClickedFile(link);
+  if (!text || text.startsWith("/") || text.startsWith("~/") || /^file:\/\//i.test(text)) return null;
+  return { kind: "file", machine, path: null, raw: text, terminal };
 }
 
 // link.js leaves each click it takes in localStorage under CLICKS, for the watcher to do: Herdr
@@ -502,12 +762,17 @@ export function parseClicks(text) {
     return [];
   }
   if (!Array.isArray(list)) return [];
-  return list.filter(
-    (j) =>
-      j && typeof j.id === "string" && Number.isFinite(j.at) && typeof j.machine === "string" && j.machine &&
-      ((j.kind === "web" && typeof j.url === "string" && classify(j.url, null)?.kind === "web") ||
-        (j.kind === "file" && typeof j.path === "string" && /^(~\/|\/)/.test(j.path) && !hasControl(j.path) && opensHere(j.path))),
-  );
+  const validPath = (p) => typeof p === "string" && /^(~\/|\/)/.test(p) && !hasControl(p) && opensHere(p);
+  const validRaw = (r) => typeof r === "string" && r.length > 0 && r.length <= 4096 && !/^(~\/|\/)/.test(r) && !hasControl(r) && opensHere(r);
+  const validOptStr = (s) => s === undefined || (typeof s === "string" && s.length > 0 && !hasControl(s));
+  return list.filter((j) => {
+    if (!j || typeof j.id !== "string" || !Number.isFinite(j.at) || typeof j.machine !== "string" || !j.machine || hasControl(j.machine)) return false;
+    if (j.kind === "web") return typeof j.url === "string" && classify(j.url, null)?.kind === "web";
+    if (j.kind !== "file") return false;
+    if (!validOptStr(j.terminal) || (j.cwd !== undefined && j.cwd !== null && !(typeof j.cwd === "string" && j.cwd.startsWith("/") && !hasControl(j.cwd)))) return false;
+    if (j.raw !== undefined && !validRaw(j.raw)) return false;
+    return validPath(j.path) || (j.path === null && validRaw(j.raw) && typeof j.terminal === "string" && j.terminal.length > 0);
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -515,9 +780,9 @@ export function parseClicks(text) {
 
 // The menu offers this many of the newest itself; the gallery shows up to GALLERY_MAX.
 export const MENU_FILES = 4;
-export const GALLERY_MAX = 120;
+export const GALLERY_MAX = 500;
 // Lines of history the gallery reads above the screen, after showing what's on it.
-export const HISTORY_LINES = 3000;
+export const HISTORY_LINES = 10000;
 // The longest side of a tile's picture: sips makes it, so the window never decodes full images.
 export const THUMB_PX = 480;
 

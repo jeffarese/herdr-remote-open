@@ -35,7 +35,7 @@ async function handOver(target) {
 export async function handleLink(click) {
   let target = null;
   try {
-    target = m.linkTarget(click);
+    target = m.linkClick(click);
   } catch {
     target = null;
   }

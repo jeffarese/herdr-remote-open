@@ -917,3 +917,76 @@ test("a sign-in that reuses a page's forward holds it for the sign-in's ten minu
   assert.equal(world.notes.at(-1).title, "Stopped :5196 from studio");
   assert.equal(record.port, 5196);
 });
+
+test("a ⌘-click on a relative path under a printed directory header resolves from the terminal screen", async () => {
+  host({ wc: "33\n", b64: png(640, 480).toString("base64") });
+  const target = "/home/sandbox/out/renders/single_14/hero.png";
+  world.screen = [
+    "- studio: /home/sandbox/out/renders/",
+    "  - single_14/hero.png",
+    "  - single_14/ports.png",
+  ].join("\n");
+  world.present = new Set([target]);
+  world.terminals = [{ address: "studio/t6", cwd: "/home/sandbox/app", labels: {} }];
+  const baseExec = world.exec;
+  world.exec = async (cmd, args, opts) => {
+    if (cmd === "/bin/sh" && args[1].includes("wc -c") && args[3] !== target) return { code: 3, stdout: "", stderr: "" };
+    return baseExec(cmd, args, opts);
+  };
+  const { cx } = await watcher();
+  await cx.tick();
+  whileItSleeps(() => cx.tick());
+  assert.equal(await handleLink(click({ kind: "file", raw: "single_14/hero.png", path: null })), "handled");
+  await cx.settle();
+  const win = world.overlays.at(-1);
+  assert.equal(win.key, "remote-open-viewer");
+  assert.equal(win.props.path, target);
+  assert.equal(win.props.terminal, "studio/t6");
+});
+
+test("the gallery reads full scrollback via terminalRows and batches existence checks for many images", async () => {
+  host();
+  const allPaths = Array.from({ length: 240 }, (_, i) => `/tmp/many/img_${String(i).padStart(3, "0")}.png`);
+  world.present = new Set(allPaths);
+  const rows = allPaths.map((p) => ({
+    wrapped: false,
+    cells: [...p].map((ch) => ({ text: ch, wide: false })),
+  }));
+  world.terminalRows = (_addr, from, count) => ({ total: rows.length, rows: rows.slice(from, from + count) });
+  world.panes = [{ pane: "p1", terminal: "t4", scroll: { total: rows.length, offset: 0, len: 20, from_bottom: 0 } }];
+  world.terminals = [{ address: "t4", cwd: "/home/me", labels: {} }];
+  try {
+    const { g } = await gallery("t4");
+    assert.equal(g.tiles.length, 240, "every image across full scrollback is kept, not just the newest");
+    assert.equal(g.tiles[0].path, allPaths[0]);
+    assert.equal(g.tiles.at(-1).path, allPaths.at(-1));
+    assert.equal(world.hcs.filter((a) => a[0] === "read").length, 0, "terminalRows avoids hc read");
+  } finally {
+    world.terminalRows = null;
+  }
+});
+
+test("the menu still offers All images when terminals() misses target, and viewers open the gallery", async () => {
+  host();
+  world.screen = "";
+  world.present = new Set();
+  world.existing = "";
+  world.terminals = [];
+  world.panes = [{ pane: "p1", terminal: "studio/t9", cwd: "/home/sandbox" }];
+  world.props = { tab: "pane", target: { pane: "p1", terminal: "studio/t9" }, overlay: "o10" };
+  const cx = makeCx();
+  const menu = new RemoteOpen();
+  menu.init(world.props, cx);
+  await cx.settle();
+  assert.equal(menu.items()[0].label, "All images…");
+  menu.choose(0, cx);
+  assert.deepEqual(world.overlays.at(-1).props, { view: "gallery", terminal: "studio/t9", cwd: "/home/sandbox" });
+
+  // A viewer opened from a terminal shows the gallery button and opens that terminal's gallery.
+  world.props = { view: "image", file: "data/remote-open/cache/x-1-a.png", local: "/x/a.png", name: "a.png", machine: "studio", path: "/home/a.png", terminal: "studio/t9", cwd: "/home/sandbox", w: 800, h: 600, overlay: "o11" };
+  const v = new RemoteOpen();
+  v.init(world.props, cx);
+  assert.ok(byId(v.render(), "ro-gallery-btn"));
+  v.viewerActs().gallery(cx);
+  assert.deepEqual(world.overlays.at(-1).props, { view: "gallery", terminal: "studio/t9", cwd: "/home/sandbox" });
+});

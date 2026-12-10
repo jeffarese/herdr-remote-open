@@ -2,7 +2,7 @@
 // opening pages and images. Everything here goes through Herdr's `exec`/`hc` or the runtime's
 // fs and net, with values passed as separate arguments, never inside a shell string.
 
-import { exec, hc, appHome, home, notify, openOverlay } from "herdr";
+import { exec, hc, appHome, home, notify, openOverlay, panes, terminalRows } from "herdr";
 import * as fs from "fs/promises";
 import net from "net";
 import * as m from "./model.js";
@@ -372,7 +372,11 @@ export async function fetchFile(machine, path, target) {
   const where = machine ? { on: machine } : {};
   const st = await exec("/bin/sh", ["-c", SIZE, "sh", path], { ...where, timeout: 15_000 }).catch(() => null);
   const size = st?.code === 0 ? m.parseSize(st.stdout) : null;
-  if (size === null) throw new Error(`${base} isn't a file${machine ? ` on ${machine}` : ""} any more.`);
+  if (size === null) {
+    const err = new Error(`${base} isn't a file${machine ? ` on ${machine}` : ""} any more.`);
+    err.code = "ENOENT";
+    throw err;
+  }
   if (size > m.MAX_FILE) throw new Error(`${base} is ${Math.round(size / 1048576)} MB, more than remote-open copies.`);
   await fs.mkdir(cacheDir(), { recursive: true });
   const name = m.cacheName(machine, path, Date.now());
@@ -430,7 +434,7 @@ export async function openFile(machine, path, extra = {}) {
       key: MARKDOWN_KEY,
       width: 760,
       height: 680,
-      props: { view: "markdown", text: m.decodeUtf8(got.bytes), local: got.local, name: m.baseName(path), machine, path },
+      props: { ...extra, view: "markdown", text: m.decodeUtf8(got.bytes), local: got.local, name: m.baseName(path), machine, path },
     });
     return;
   }
@@ -496,13 +500,28 @@ async function expandHome(machine, path) {
   return m.normalize(`${dir}/${path.slice(2)}`);
 }
 
-// What the menu or a ⌘-click asked for (model.linkTarget): a page, or a file on its machine.
+// What the menu or a ⌘-click asked for (model.linkTarget / model.linkClick): a page, or a file on its machine.
 export async function openTarget(t, cx) {
   if (t.kind === "web") return openWeb(t.machine, t.url, cx);
-  return openFile(t.machine, await expandHome(t.machine, t.path));
+  const extra = t.terminal ? { terminal: t.terminal, cwd: t.cwd ?? null } : {};
+  if (t.path) {
+    try {
+      return await openFile(t.machine, await expandHome(t.machine, t.path), extra);
+    } catch (e) {
+      if (e?.code !== "ENOENT" || !t.raw || !t.terminal) throw e;
+      const resolved = await resolveInTerminal(t.terminal, t.cwd ?? null, t.raw);
+      if (!resolved) throw e;
+      return openFile(t.machine, resolved, extra);
+    }
+  }
+  if (t.raw && t.terminal) {
+    const resolved = await resolveInTerminal(t.terminal, t.cwd ?? null, t.raw);
+    if (resolved) return openFile(t.machine, resolved, extra);
+  }
+  throw new Error(`${targetName(t)} isn't a file${t.machine ? ` on ${t.machine}` : ""} any more.`);
 }
 
-export const targetName = (t) => (t.kind === "web" ? "the link" : m.baseName(t.path));
+export const targetName = (t) => (t.kind === "web" ? "the link" : m.baseName(t.path || t.raw || ""));
 
 // ---------------------------------------------------------------------------
 // ⌘-clicks waiting for the watcher (model.CLICKS says why they wait in localStorage). Without a
@@ -605,25 +624,81 @@ export async function openInApp(local) {
 // up and returns the screen alone), where the screen comes back in about 10 ms.
 
 const EXISTING = 'cwd=$1; shift; for f do case $f in "~/"*) f=$HOME/${f#"~/"} ;; /*) ;; *) f=$cwd/$f ;; esac; [ -f "$f" ] && printf "%s\\n" "$f"; done; exit 0';
+const EXISTING_BATCH = 200;
+
+// Reads rows straight from an attached terminal view when Herdr exposes them: instant, complete
+// scrollback without `hc read` timing out, and with soft-wrapped lines kept intact.
+function readAttachedRows(address, lines) {
+  if (typeof terminalRows !== "function") return null;
+  const head = terminalRows(address, 0, 1);
+  if (!head || !Number.isFinite(head.total) || head.total <= 0) return null;
+  const total = head.total;
+  let want;
+  if (lines > 0) {
+    want = Math.min(total, Math.max(lines, m.HISTORY_LINES));
+  } else {
+    const pane = panes().find((p) => p.terminal === address);
+    want = pane?.scroll?.len > 0 ? Math.min(total, pane.scroll.len) : Math.min(total, 120);
+  }
+  const start = Math.max(0, total - want);
+  const rows = [];
+  for (let from = start; from < total; from += 128) {
+    const chunk = terminalRows(address, from, Math.min(128, total - from));
+    if (!chunk?.rows?.length) break;
+    rows.push(...chunk.rows);
+  }
+  return rows.length ? m.joinTerminalRows(rows) : null;
+}
+
+async function readTerminal(address, lines = 0) {
+  const attached = readAttachedRows(address, lines);
+  if (attached !== null) return attached;
+  const r = await hc(["read", address, "--lines", String(lines)]).catch(() => null);
+  return r && r.code === 0 ? r.stdout : null;
+}
+
+async function existingFiles(machine, cwd, candidates, max) {
+  const out = [];
+  const seen = new Set();
+  for (let i = 0; i < candidates.length && out.length < max; i += EXISTING_BATCH) {
+    const batch = candidates.slice(i, i + EXISTING_BATCH);
+    const e = await exec("/bin/sh", ["-c", EXISTING, "sh", cwd || "/", ...batch], machine ? { on: machine, timeout: 15_000 } : { timeout: 15_000 }).catch(() => null);
+    if (!e || e.code !== 0) continue;
+    for (const line of e.stdout.split("\n")) {
+      if (!line.startsWith("/")) continue;
+      const p = m.normalize(line);
+      if (seen.has(p)) continue;
+      seen.add(p);
+      out.push(p);
+      if (out.length >= max) break;
+    }
+  }
+  return out;
+}
+
+// Resolves a clicked relative path against explicit directory headers printed in its terminal.
+export async function resolveInTerminal(address, cwd, raw) {
+  const { machine } = m.splitAddress(address);
+  for (const lines of [0, 500]) {
+    const text = await readTerminal(address, lines);
+    if (!text) continue;
+    const candidates = m.contextualCandidates(text, raw);
+    if (!candidates.length) continue;
+    const found = await existingFiles(machine, cwd, candidates, 1);
+    if (found.length) return found[0];
+  }
+  return null;
+}
 
 // The gallery reads `lines` of history as well, once it has shown what's on the screen.
 export async function terminalFiles(address, cwd, max = 5, lines = 0) {
   const { machine } = m.splitAddress(address);
-  const r = await hc(["read", address, "--lines", String(lines)]).catch(() => null);
-  if (!r || r.code !== 0) return [];
-  // Twice as many as kept: a path with spaces is offered whole and as its tail.
-  const found = m.filePaths(r.stdout, Math.max(16, max * 2));
+  const text = await readTerminal(address, lines);
+  if (!text) return [];
+  // Generous candidate budget: paths with spaces and directory-relative paths emit multiple candidates.
+  const found = m.filePaths(text, Math.max(64, max * 8));
   if (!found.length) return [];
-  const e = await exec("/bin/sh", ["-c", EXISTING, "sh", cwd || "/", ...found], machine ? { on: machine, timeout: 10_000 } : { timeout: 10_000 }).catch(() => null);
-  if (!e || e.code !== 0) return [];
-  const out = [];
-  for (const line of e.stdout.split("\n")) {
-    if (!line.startsWith("/")) continue;
-    const p = m.normalize(line);
-    if (!out.includes(p)) out.push(p);
-    if (out.length >= max) break;
-  }
-  return out;
+  return existingFiles(machine, cwd, found, max);
 }
 
 // ---------------------------------------------------------------------------

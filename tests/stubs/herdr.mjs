@@ -68,6 +68,7 @@ export const panes = () => world.panes;
 export const agents = () => world.agents;
 export const spaces = () => world.spaces;
 export const terminals = () => world.terminals;
+export const terminalRows = (...args) => world.terminalRows?.(...args) ?? null;
 export const keys = () => world.keys;
 export const appHome = () => "/home/me/.config/herdr-app";
 export const home = () => "/home/me";

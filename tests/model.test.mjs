@@ -328,3 +328,77 @@ test("a forward's unused time grows check by check, at most two checks' worth at
   assert.equal(u.ms, 0);
   assert.equal(u.inUse, true);
 });
+
+test("terminalRows joins soft-wrapped lines while keeping hard breaks", () => {
+  const row = (str, wrapped = false, width = str.length) => ({
+    wrapped,
+    cells: Array.from({ length: width }, (_, i) => ({ text: i < str.length ? str[i] : "", wide: false })),
+  });
+  const text = m.joinTerminalRows([
+    row("first line", false, 20),
+    row("/home/me/very-long-", true, 19),
+    row("dir/chart.png", false, 20),
+    row("under ~/3D", true, 12),
+    row("Prints/hero.png", false, 20),
+  ]);
+  assert.equal(text, "first line\n/home/me/very-long-dir/chart.png\nunder ~/3D Prints/hero.png\n");
+});
+
+test("relative paths under directory headers and wrapped paths are found", () => {
+  const text = [
+    "Renders",
+    "",
+    "- Isengard: /home/jeffarese/workspace/3dprinting/out/macbook-clamshell-stack/renders/",
+    "  - single_14/hero.png",
+    "  - single_14/ports.png",
+    "  - v10_detail/latch_closeup.png",
+    "- Mac: the same files under ~/3D Prints/macbook-clamshell-stack/renders/ (for example ~/3D",
+    "  Prints/macbook-clamshell-stack/renders/v10_detail/latch_closeup.png).",
+    "",
+    "I regenerated listing.md.",
+    "See https://example.com/docs/ for details.",
+  ].join("\n");
+  const found = m.filePaths(text, 64);
+  assert.ok(found.includes("/home/jeffarese/workspace/3dprinting/out/macbook-clamshell-stack/renders/single_14/hero.png"));
+  assert.ok(found.includes("/home/jeffarese/workspace/3dprinting/out/macbook-clamshell-stack/renders/single_14/ports.png"));
+  assert.ok(found.includes("/home/jeffarese/workspace/3dprinting/out/macbook-clamshell-stack/renders/v10_detail/latch_closeup.png"));
+  assert.ok(found.includes("~/3D Prints/macbook-clamshell-stack/renders/v10_detail/latch_closeup.png"));
+  assert.ok(found.includes("/home/jeffarese/workspace/3dprinting/out/macbook-clamshell-stack/listing.md"));
+  assert.ok(!found.some((p) => p.includes("https://")));
+
+  assert.deepEqual(m.contextualCandidates(text, "single_14/hero.png"), [
+    "/home/jeffarese/workspace/3dprinting/out/macbook-clamshell-stack/renders/single_14/hero.png",
+  ]);
+  assert.deepEqual(m.contextualCandidates(text, "v10_detail/latch_closeup.png"), [
+    "/home/jeffarese/workspace/3dprinting/out/macbook-clamshell-stack/renders/v10_detail/latch_closeup.png",
+  ]);
+
+  // ls -R style "/dir:" headers work too.
+  const lsOut = "/tmp/renders:\nhero.png\nports.png\n";
+  assert.ok(m.filePaths(lsOut, 16).includes("/tmp/renders/hero.png"));
+  assert.deepEqual(m.contextualCandidates(lsOut, "hero.png"), ["/tmp/renders/hero.png", "/tmp/hero.png"]);
+});
+
+test("linkClick keeps relative context and source terminal through parseClicks", () => {
+  const rel = m.linkClick(click(file("single_14/hero.png")));
+  assert.deepEqual(rel, {
+    kind: "file",
+    machine: "studio",
+    path: "/home/sandbox/app/single_14/hero.png",
+    terminal: "studio/t6",
+    cwd: "/home/sandbox/app",
+    raw: "single_14/hero.png",
+  });
+  const noCwd = m.linkClick(click(file("single_14/hero.png"), { cwd: null }));
+  assert.deepEqual(noCwd, {
+    kind: "file",
+    machine: "studio",
+    path: null,
+    raw: "single_14/hero.png",
+    terminal: "studio/t6",
+  });
+  const round = m.parseClicks(JSON.stringify([{ id: "c1", at: 10, ...rel }, { id: "c2", at: 11, ...noCwd }]));
+  assert.equal(round.length, 2);
+  assert.equal(round[0].raw, "single_14/hero.png");
+  assert.equal(round[1].path, null);
+});

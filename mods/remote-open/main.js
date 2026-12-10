@@ -81,11 +81,11 @@ export default class RemoteOpen extends View {
       this.files = [];
       this.count = 0;
       this.busy = null;
-      const term = this.term();
-      if (term && !checking())
+      const { address, cwd } = this.menuTarget();
+      if (address && !checking())
         cx.spawn(async (cx) => {
           // All of them on the screen, for the gallery row's count; the newest few get rows.
-          const found = await host.terminalFiles(term.address, cwdOf(term), m.GALLERY_MAX).catch(() => []);
+          const found = await host.terminalFiles(address, cwd, m.GALLERY_MAX).catch(() => []);
           this.files = found.slice(0, m.MENU_FILES);
           this.count = found.length;
           cx.notify();
@@ -150,6 +150,7 @@ export default class RemoteOpen extends View {
     const target = address || f?.shown || f?.terminal;
     const term = target && terminals().find((t) => t.address === target);
     if (term) host.openGallery(term.address, cwdOf(term));
+    else if (!address && target) host.openGallery(target, f?.cwd ?? panes().find((p) => p.terminal === target)?.cwd ?? null);
     else notify({ title: "No terminal for the gallery", body: address ? `There's no terminal ${address}.` : "Focus a terminal first.", level: "error", timeout: 4000 });
   }
 
@@ -268,7 +269,7 @@ export default class RemoteOpen extends View {
     const { machine } = m.splitAddress(address);
     try {
       if (target.kind === "web") await host.openWeb(machine, target.url, cx);
-      else await host.openFile(machine, target.path);
+      else await host.openFile(machine, target.path, { terminal: address, cwd: req.cwd ?? null });
     } catch (e) {
       fail(target.kind === "web" ? "Couldn't open the link" : `Couldn't open ${m.baseName(target.path)}`, e);
     }
@@ -277,23 +278,29 @@ export default class RemoteOpen extends View {
   // -------------------------------------------------------------------------
   // The menu
 
+  menuTarget() {
+    const tg = props()?.target ?? {};
+    const term = tg.terminal ? terminals().find((t) => t.address === tg.terminal) ?? null : null;
+    const address = term?.address ?? (typeof tg.terminal === "string" && tg.terminal ? tg.terminal : null);
+    const cwd = cwdOf(term) ?? panes().find((p) => p.pane === tg.pane)?.cwd ?? null;
+    return { tg, term, address, cwd };
+  }
+
   term() {
-    const address = props()?.target?.terminal;
-    return address ? terminals().find((t) => t.address === address) ?? null : null;
+    return this.menuTarget().term;
   }
 
   items() {
-    const tg = props()?.target ?? {};
+    const { tg, term, address, cwd } = this.menuTarget();
     const all = terminals();
-    const term = all.find((t) => t.address === tg.terminal);
     const parent = term?.parent && all.find((t) => t.address === term.parent);
     const toProgram = term?.labels?.["herdr.right-click"] === "program";
     // A terminal shown outside a tab (a layout block, a window) has no pane to split or close.
     const inTab = panes().some((pane) => pane.pane === tg.pane);
-    const { machine } = m.splitAddress(term?.address ?? "");
-    const files = this.files.map((path) => ({ label: `Open ${m.baseName(path)}`, tip: machine ? `${machine}: ${path}` : path, file: m.isMarkdown(path) ? "markdown" : "image", job: { kind: "file", machine, path }, busy: this.busy === path }));
+    const { machine } = m.splitAddress(address ?? "");
+    const files = this.files.map((path) => ({ label: `Open ${m.baseName(path)}`, tip: machine ? `${machine}: ${path}` : path, file: m.isMarkdown(path) ? "markdown" : "image", job: { kind: "file", machine, path, terminal: address, cwd }, busy: this.busy === path }));
     // Every image it printed, scrolled away ones too: the screen's count, as far as it knows yet.
-    if (term) files.push({ label: "All images…", tip: "Every image and markdown file this terminal printed", file: "gallery", gallery: true, hint: this.count ? String(this.count) : "" });
+    if (address) files.push({ label: "All images…", tip: "Every image and markdown file this terminal printed", file: "gallery", gallery: true, hint: this.count ? String(this.count) : "" });
     const pane = [
       ...(inTab
         ? [
@@ -321,9 +328,9 @@ export default class RemoteOpen extends View {
     if (!it || this.busy) return;
     const overlay = props()?.overlay;
     if (it.gallery) {
-      const term = this.term();
+      const { address, cwd } = this.menuTarget();
       closeOverlay(overlay);
-      if (term) host.openGallery(term.address, cwdOf(term));
+      if (address) host.openGallery(address, cwd);
       return;
     }
     if (it.job) {
@@ -337,7 +344,8 @@ export default class RemoteOpen extends View {
       this.busy = it.job.path;
       cx.notify();
       cx.spawn(async () => {
-        await host.openFile(it.job.machine, it.job.path).catch((e) => fail(`Couldn't open ${m.baseName(it.job.path)}`, e));
+        const extra = it.job.terminal ? { terminal: it.job.terminal, cwd: it.job.cwd ?? null } : {};
+        await host.openFile(it.job.machine, it.job.path, extra).catch((e) => fail(`Couldn't open ${m.baseName(it.job.path)}`, e));
         closeOverlay(overlay);
       });
       return;
@@ -413,6 +421,7 @@ export default class RemoteOpen extends View {
     const { machine } = m.splitAddress(props()?.terminal ?? "");
     cx.spawn((cx) =>
       m.each(fresh.filter((t) => t.kind === "image"), 4, async (t) => {
+        if (gen !== this.gen) return;
         try {
           const got = await host.thumbnail(machine, t.path);
           Object.assign(t, { thumb: got.rel, w: got.size?.w ?? 0, h: got.size?.h ?? 0, state: "ready" });
@@ -438,9 +447,14 @@ export default class RemoteOpen extends View {
   openTile(i, cx) {
     const t = this.tiles[i];
     if (!t || this.busy) return;
-    const { machine } = m.splitAddress(props()?.terminal ?? "");
+    const p = props() ?? {};
+    const { machine } = m.splitAddress(p.terminal ?? "");
+    const cwd = cwdOf(terminals().find((x) => x.address === p.terminal)) ?? p.cwd ?? null;
     const images = this.tiles.filter((x) => x.kind === "image").map((x) => x.path);
-    const extra = t.kind === "image" ? { set: { paths: images, at: images.indexOf(t.path) } } : {};
+    const extra = {
+      ...(p.terminal ? { terminal: p.terminal, cwd } : {}),
+      ...(t.kind === "image" ? { set: { paths: images, at: images.indexOf(t.path) } } : {}),
+    };
     this.busy = t.path;
     cx.notify();
     cx.spawn(async (cx) => {
@@ -448,6 +462,10 @@ export default class RemoteOpen extends View {
       this.busy = null;
       cx.notify();
     });
+  }
+
+  close() {
+    if (this.role === "gallery") this.gen++;
   }
 
   galleryUi() {
@@ -530,13 +548,19 @@ export default class RemoteOpen extends View {
         this.stepping = true;
         cx.spawn(async (cx) => {
           try {
-            await host.openFile(p.machine ?? null, set.paths[at], { set: { ...set, at } });
+            const extra = { ...(p.terminal ? { terminal: p.terminal, cwd: p.cwd ?? null } : {}), set: { ...set, at } };
+            await host.openFile(p.machine ?? null, set.paths[at], extra);
           } catch (e) {
             this.flash(host.message(e), cx);
           } finally {
             this.stepping = false;
           }
         });
+      },
+      gallery: () => {
+        if (!p.terminal) return;
+        const cwd = cwdOf(terminals().find((t) => t.address === p.terminal)) ?? p.cwd ?? null;
+        host.openGallery(p.terminal, cwd);
       },
       // Web links go to the browser; anything else (a relative link, an anchor) stays put.
       link: (url, cx) => /^https?:\/\//i.test(url ?? "") && cx.open_url(url),
