@@ -504,18 +504,19 @@ async function expandHome(machine, path) {
 export async function openTarget(t, cx) {
   if (t.kind === "web") return openWeb(t.machine, t.url, cx);
   const extra = t.terminal ? { terminal: t.terminal, cwd: t.cwd ?? null } : {};
+  const sleep = cx?.sleep ? (ms) => cx.sleep(ms) : null;
   if (t.path) {
     try {
       return await openFile(t.machine, await expandHome(t.machine, t.path), extra);
     } catch (e) {
       if (e?.code !== "ENOENT" || !t.raw || !t.terminal) throw e;
-      const resolved = await resolveInTerminal(t.terminal, t.cwd ?? null, t.raw);
+      const resolved = await resolveInTerminal(t.terminal, t.cwd ?? null, t.raw, sleep);
       if (!resolved) throw e;
       return openFile(t.machine, resolved, extra);
     }
   }
   if (t.raw && t.terminal) {
-    const resolved = await resolveInTerminal(t.terminal, t.cwd ?? null, t.raw);
+    const resolved = await resolveInTerminal(t.terminal, t.cwd ?? null, t.raw, sleep);
     if (resolved) return openFile(t.machine, resolved, extra);
   }
   throw new Error(`${targetName(t)} isn't a file${t.machine ? ` on ${t.machine}` : ""} any more.`);
@@ -625,45 +626,100 @@ export async function openInApp(local) {
 
 const EXISTING = 'cwd=$1; shift; for f do case $f in "~/"*) f=$HOME/${f#"~/"} ;; /*) ;; *) f=$cwd/$f ;; esac; [ -f "$f" ] && printf "%s\\n" "$f"; done; exit 0';
 const EXISTING_BATCH = 200;
+const READ_SCREEN_MS = 4_000;
+const READ_HISTORY_MS = 8_000;
+
+async function raceTimeout(promise, ms, sleep) {
+  if (!sleep) return promise;
+  let done = false;
+  const p = promise.finally(() => {
+    done = true;
+  });
+  const deadline = (async () => {
+    const until = Date.now() + ms;
+    while (!done) {
+      const left = until - Date.now();
+      if (left <= 0) return null;
+      const t0 = Date.now();
+      try {
+        await sleep(left);
+      } catch {
+        return null;
+      }
+      // Stub sleeps in tests resolve immediately without advancing time: don't cut off hc early.
+      if (Date.now() - t0 < 5 && left > 50) return p;
+    }
+    return p;
+  })();
+  return Promise.race([p, deadline]);
+}
 
 // Reads rows straight from an attached terminal view when Herdr exposes them: instant, complete
 // scrollback without `hc read` timing out, and with soft-wrapped lines kept intact.
 function readAttachedRows(address, lines) {
   if (typeof terminalRows !== "function") return null;
-  const head = terminalRows(address, 0, 1);
-  if (!head || !Number.isFinite(head.total) || head.total <= 0) return null;
-  const total = head.total;
-  let want;
-  if (lines > 0) {
-    want = Math.min(total, Math.max(lines, m.HISTORY_LINES));
-  } else {
+  try {
+    const head = terminalRows(address, 0, 1);
+    if (!head || !Number.isFinite(head.total) || head.total <= 0) return null;
+    const total = head.total;
     const pane = panes().find((p) => p.terminal === address);
-    want = pane?.scroll?.len > 0 ? Math.min(total, pane.scroll.len) : Math.min(total, 120);
+    const screenLen = pane?.scroll?.len > 0 ? pane.scroll.len : 120;
+    let start;
+    let end;
+    if (lines > 0) {
+      const want = Math.min(total, lines);
+      start = Math.max(0, total - want);
+      end = total;
+    } else if (pane?.scroll?.len > 0 && Number.isFinite(pane.scroll.offset) && pane.scroll.from_bottom > 0) {
+      start = Math.max(0, pane.scroll.offset - 30);
+      end = Math.min(total, pane.scroll.offset + pane.scroll.len);
+    } else {
+      const want = Math.min(total, screenLen);
+      start = Math.max(0, total - want);
+      end = total;
+    }
+    const rows = [];
+    for (let from = start; from < end; ) {
+      const chunk = terminalRows(address, from, Math.min(128, end - from));
+      if (!chunk?.rows?.length) break;
+      rows.push(...chunk.rows);
+      from += chunk.rows.length;
+    }
+    if (!rows.length) return null;
+    return { text: m.joinTerminalRows(rows), total, screenLen };
+  } catch {
+    return null;
   }
-  const start = Math.max(0, total - want);
-  const rows = [];
-  for (let from = start; from < total; from += 128) {
-    const chunk = terminalRows(address, from, Math.min(128, total - from));
-    if (!chunk?.rows?.length) break;
-    rows.push(...chunk.rows);
-  }
-  return rows.length ? m.joinTerminalRows(rows) : null;
 }
 
-async function readTerminal(address, lines = 0) {
-  const attached = readAttachedRows(address, lines);
-  if (attached !== null) return attached;
-  const r = await hc(["read", address, "--lines", String(lines)]).catch(() => null);
+async function readHc(address, lines, sleep) {
+  const p = hc(["read", address, "--lines", String(lines)]).catch(() => null);
+  const r = await raceTimeout(p, lines > 0 ? READ_HISTORY_MS : READ_SCREEN_MS, sleep);
   return r && r.code === 0 ? r.stdout : null;
 }
 
+async function readTerminal(address, lines = 0, sleep = null) {
+  const attached = readAttachedRows(address, lines);
+  if (attached !== null) {
+    // When the attached view only holds the active screen (e.g. freshly attached or alt-screen),
+    // history reads also ask hc so older scrollback in herdr-core isn't lost.
+    if (lines > 0 && attached.total <= attached.screenLen) {
+      const older = await readHc(address, lines, sleep);
+      if (older) return `${older}\n${attached.text}`;
+    }
+    return attached.text;
+  }
+  return readHc(address, lines, sleep);
+}
+
 async function existingFiles(machine, cwd, candidates, max) {
+  const clean = candidates.filter((p) => typeof p === "string" && p.length > 0 && p.length <= 4096 && !m.hasControl(p));
   const out = [];
   const seen = new Set();
-  for (let i = 0; i < candidates.length && out.length < max; i += EXISTING_BATCH) {
-    const batch = candidates.slice(i, i + EXISTING_BATCH);
-    const e = await exec("/bin/sh", ["-c", EXISTING, "sh", cwd || "/", ...batch], machine ? { on: machine, timeout: 15_000 } : { timeout: 15_000 }).catch(() => null);
-    if (!e || e.code !== 0) continue;
+  for (let i = 0; i < clean.length && out.length < max; i += EXISTING_BATCH) {
+    const batch = clean.slice(i, i + EXISTING_BATCH);
+    const e = await exec("/bin/sh", ["-c", EXISTING, "sh", cwd || "/", ...batch], machine ? { on: machine, timeout: 10_000 } : { timeout: 10_000 }).catch(() => null);
+    if (!e || e.code !== 0) break;
     for (const line of e.stdout.split("\n")) {
       if (!line.startsWith("/")) continue;
       const p = m.normalize(line);
@@ -677,10 +733,11 @@ async function existingFiles(machine, cwd, candidates, max) {
 }
 
 // Resolves a clicked relative path against explicit directory headers printed in its terminal.
-export async function resolveInTerminal(address, cwd, raw) {
+export async function resolveInTerminal(address, cwd, raw, sleep = null) {
+  if (!address) return null;
   const { machine } = m.splitAddress(address);
   for (const lines of [0, 500]) {
-    const text = await readTerminal(address, lines);
+    const text = await readTerminal(address, lines, sleep);
     if (!text) continue;
     const candidates = m.contextualCandidates(text, raw);
     if (!candidates.length) continue;
@@ -691,12 +748,13 @@ export async function resolveInTerminal(address, cwd, raw) {
 }
 
 // The gallery reads `lines` of history as well, once it has shown what's on the screen.
-export async function terminalFiles(address, cwd, max = 5, lines = 0) {
+export async function terminalFiles(address, cwd, max = 5, lines = 0, sleep = null) {
+  if (!address) return [];
   const { machine } = m.splitAddress(address);
-  const text = await readTerminal(address, lines);
+  const text = await readTerminal(address, lines, sleep);
   if (!text) return [];
   // Generous candidate budget: paths with spaces and directory-relative paths emit multiple candidates.
-  const found = m.filePaths(text, Math.max(64, max * 8));
+  const found = m.filePaths(text, Math.min(Math.max(64, max * 6), 2000));
   if (!found.length) return [];
   return existingFiles(machine, cwd, found, max);
 }

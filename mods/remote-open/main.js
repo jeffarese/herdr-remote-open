@@ -85,7 +85,7 @@ export default class RemoteOpen extends View {
       if (address && !checking())
         cx.spawn(async (cx) => {
           // All of them on the screen, for the gallery row's count; the newest few get rows.
-          const found = await host.terminalFiles(address, cwd, m.GALLERY_MAX).catch(() => []);
+          const found = await host.terminalFiles(address, cwd, m.GALLERY_MAX, 0, (ms) => cx.sleep(ms)).catch(() => []);
           this.files = found.slice(0, m.MENU_FILES);
           this.count = found.length;
           cx.notify();
@@ -329,8 +329,8 @@ export default class RemoteOpen extends View {
     const overlay = props()?.overlay;
     if (it.gallery) {
       const { address, cwd } = this.menuTarget();
-      closeOverlay(overlay);
       if (address) host.openGallery(address, cwd);
+      closeOverlay(overlay);
       return;
     }
     if (it.job) {
@@ -389,18 +389,31 @@ export default class RemoteOpen extends View {
     this.tiles = [];
     this.phase = "screen";
     this.busy = null;
-    cx.notify();
-    cx.spawn(async (cx) => {
-      const screen = await host.terminalFiles(p.terminal, cwd, m.GALLERY_MAX).catch(() => []);
-      if (gen !== this.gen) return;
-      this.place(screen, gen, cx);
-      this.phase = "history";
-      cx.notify();
-      const all = await host.terminalFiles(p.terminal, cwd, m.GALLERY_MAX, m.HISTORY_LINES).catch(() => []);
-      if (gen !== this.gen) return;
-      this.place(all, gen, cx);
+    if (!p.terminal) {
       this.phase = "done";
       cx.notify();
+      return;
+    }
+    cx.notify();
+    cx.spawn(async (cx) => {
+      const sleep = (ms) => cx.sleep(ms);
+      try {
+        const screen = await host.terminalFiles(p.terminal, cwd, m.GALLERY_MAX, 0, sleep).catch(() => []);
+        if (gen !== this.gen) return;
+        this.place(screen, gen, cx);
+        this.phase = "history";
+        cx.notify();
+        const all = await host.terminalFiles(p.terminal, cwd, m.GALLERY_MAX, m.HISTORY_LINES, sleep).catch(() => []);
+        if (gen !== this.gen) return;
+        this.place(all, gen, cx);
+        this.phase = "done";
+        cx.notify();
+      } finally {
+        if (gen === this.gen && this.phase !== "done") {
+          this.phase = "done";
+          cx.notify();
+        }
+      }
     });
   }
 

@@ -990,3 +990,78 @@ test("the menu still offers All images when terminals() misses target, and viewe
   v.viewerActs().gallery(cx);
   assert.deepEqual(world.overlays.at(-1).props, { view: "gallery", terminal: "studio/t9", cwd: "/home/sandbox" });
 });
+
+test("a hanging hc read times out instead of leaving the gallery stuck on looking", async () => {
+  host();
+  world.terminals = [{ address: "studio/t8", cwd: "/home/sandbox", title: "Slow peer", labels: {} }];
+  world.hc = () => new Promise(() => {}); // never resolves
+  const cx = makeCx();
+  // Simulate time advancing past the timeout while hc stays unsettled.
+  const realNow = Date.now;
+  let fakeNow = realNow();
+  Date.now = () => fakeNow;
+  cx.sleep = async (ms) => {
+    await new Promise((r) => setTimeout(r, 15));
+    fakeNow += ms;
+  };
+  try {
+    world.props = { view: "gallery", terminal: "studio/t8", cwd: "/home/sandbox", overlay: "o12" };
+    const g = new RemoteOpen();
+    g.init(world.props, cx);
+    await new Promise((r) => setTimeout(r, 120));
+    assert.equal(g.phase, "done");
+    assert.deepEqual(g.tiles, []);
+    assert.match(text(byId(g.render(), "ro-bar")), /Slow peer · studio · none/);
+  } finally {
+    Date.now = realNow;
+  }
+});
+
+test("when terminalRows only holds the active screen, history still reads older scrollback via hc", async () => {
+  host();
+  world.terminals = [{ address: "studio/t9", cwd: "/home/sandbox", title: "Renders", labels: {} }];
+  const screenLine = "/home/sandbox/hero.png";
+  const rows = [{ wrapped: false, cells: [...screenLine].map((ch) => ({ text: ch, wide: false })) }];
+  world.terminalRows = (_addr, from, count) => ({ total: rows.length, rows: rows.slice(from, from + count) });
+  world.panes = [{ pane: "p1", terminal: "studio/t9", scroll: null }];
+  world.history = "notes: playbooks.md\n" + screenLine;
+  world.present = new Set(["/home/sandbox/hero.png", "/home/sandbox/playbooks.md"]);
+  try {
+    const { g } = await gallery("studio/t9", "/home/sandbox");
+    assert.deepEqual(g.tiles.map((t) => t.name), ["playbooks.md", "hero.png"]);
+    assert.deepEqual(world.hcs.filter((a) => a[0] === "read").map((a) => a[3]), [String(m.HISTORY_LINES)]);
+  } finally {
+    world.terminalRows = null;
+  }
+});
+
+test("scrolled-up attached panes read the visible viewport and failed remote batches stop early", async () => {
+  host();
+  const lines = Array.from({ length: 120 }, (_, i) => (i === 10 ? "/tmp/scrolled/old.png" : `line ${i}`));
+  const rows = lines.map((l) => ({ wrapped: false, cells: [...l].map((ch) => ({ text: ch, wide: false })) }));
+  world.terminalRows = (_addr, from, count) => ({ total: rows.length, rows: rows.slice(from, from + count) });
+  world.panes = [{ pane: "p1", terminal: "t4", scroll: { total: rows.length, offset: 5, len: 20, from_bottom: 95 } }];
+  world.present = new Set(["/tmp/scrolled/old.png"]);
+  try {
+    const got = await hostjs.terminalFiles("t4", "/home/me", 10, 0);
+    assert.deepEqual(got, ["/tmp/scrolled/old.png"]);
+  } finally {
+    world.terminalRows = null;
+  }
+
+  // When a remote existence-check batch fails, remaining batches are skipped instead of stalling.
+  host();
+  const many = Array.from({ length: 450 }, (_, i) => `/tmp/fail/img_${i}.png`);
+  world.screen = many.join("\n");
+  let batches = 0;
+  world.exec = async (cmd, args) => {
+    if (cmd === "/bin/sh" && args[1].includes("for f do")) {
+      batches++;
+      return { code: 1, stdout: "", stderr: "unreachable" };
+    }
+    return { code: 0, stdout: "", stderr: "" };
+  };
+  const empty = await hostjs.terminalFiles("studio/t9", "/home/sandbox", m.GALLERY_MAX, 0);
+  assert.deepEqual(empty, []);
+  assert.equal(batches, 1, "stops after the first failing batch");
+});
