@@ -419,3 +419,8 @@ test("long terminal payloads do not hide files on either side", () => {
   const output = "/tmp/start.png\n" + "a/".repeat(50000) + "b".repeat(50000) + ".log\n/tmp/end.png";
   assert.deepEqual(m.filePaths(output), ["/tmp/end.png", "/tmp/start.png"]);
 });
+
+test("the gallery keeps filename qualifiers without swallowing link or tool parentheses", () => {
+  assert.deepEqual(m.filePaths("Write(/tmp/result(2).png)\n![image](./crop[final].jpg)\n/tmp/(round 1)/doc.md"),
+    ["/tmp/(round 1)/doc.md", "./crop[final].jpg", "/tmp/result(2).png"]);
+});

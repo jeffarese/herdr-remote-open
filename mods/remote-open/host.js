@@ -776,10 +776,16 @@ export async function terminalFiles(address, cwd, max = 5, lines = 0, sleep = nu
   const { machine } = m.splitAddress(address);
   const text = await readTerminal(address, lines, sleep, scan);
   if (!text || scan?.cancelled?.()) return [];
-  // Generous candidate budget: paths with spaces and directory-relative paths emit multiple candidates.
-  const found = m.filePaths(text, Math.min(Math.max(64, max * 6), 2000));
+  // Directory-relative names can produce several guesses per match. A deleted
+  // batch of screenshots should not crowd older, existing files out of history.
+  const budget = lines > 0 && max === m.GALLERY_MAX ? m.HISTORY_LINES : Math.max(64, max * 6);
+  const found = m.filePaths(text, budget + 1);
   if (!found.length) return [];
-  return existingFiles(machine, cwd, found, max, sleep, scan);
+  const truncated = found.length > budget;
+  if (truncated) found.pop();
+  const files = await existingFiles(machine, cwd, found, max, sleep, scan);
+  if (truncated && files.length < max) scan?.problem?.("Candidate limit reached · some older files may be missing");
+  return files;
 }
 
 // ---------------------------------------------------------------------------

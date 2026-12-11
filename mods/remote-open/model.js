@@ -394,7 +394,8 @@ const EXT = [...IMAGE_EXTS, ...MARKDOWN_EXTS].join("|");
 const QUOTED = new RegExp(`(["'\`])((?:file://)?[^"'\`\\n]*?\\.(?:${EXT}))\\1`, "gi");
 // Consume a whole token before checking its suffix. Searching for an extension
 // from every position in a long log line or base64 payload is quadratic.
-const PATH_TOKEN = /(?:file:\/\/)?(?:[\p{L}\p{M}\p{N}\p{So}._@%+~/-]|\\[ ()[\]])+/giu;
+// Keep short filename qualifiers while leaving Write(path) and Markdown links separate.
+const PATH_TOKEN = /(?:file:\/\/)?(?:\([\p{L}\p{M}\p{N} _-]{1,64}\)(?=[./_-])|\[[\p{L}\p{M}\p{N} _-]{1,64}\](?=[./_-])|[\p{L}\p{M}\p{N}\p{So}._@%+~/-]|\\[ ()[\]])+/giu;
 const FILE_END = new RegExp('\\.(?:' + EXT + ')(?=\\.*$)', 'i');
 const unescapePath = path => path.replace(/\\([ ()[\]])/g, "$1");
 const terminalLines = text => String(text ?? "").replace(/\x1b\[[0-9;:]*m/g, "").split("\n");

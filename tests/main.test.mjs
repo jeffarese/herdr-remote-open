@@ -1257,3 +1257,11 @@ test("an open that times out releases the gallery and ignores its late result", 
   assert.equal(world.overlays.length, 1);
   assert.equal(g.galleryUi().problem, null);
 });
+
+test("many deleted screenshots do not hide an older file in the gallery", async () => {
+  host();
+  const saved = "/tmp/report(2).png";
+  world.history = [saved, ...Array.from({ length: 2050 }, (_, i) => "/tmp/old-" + i + ".png")].join("\n");
+  world.present = new Set([saved]);
+  assert.deepEqual(await hostjs.terminalFiles("t4", "/", m.GALLERY_MAX, m.HISTORY_LINES), [saved]);
+});
