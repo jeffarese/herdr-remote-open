@@ -33,6 +33,21 @@ export const _state = S; // for the tests
 const WATCH_MS = 300;
 const OWNER_MS = 2000;
 
+// A stalled transfer must not hold the other tiles hostage. The host can still
+// finish cleaning up its files after a timeout, but its result is no longer used.
+class TransferTimeout extends Error {}
+async function withDeadline(cx, ms, work) {
+  let timer;
+  const deadline = new Promise((_, reject) => {
+    timer = cx.timer.after(ms, () => reject(new TransferTimeout("Transfer timed out")));
+  });
+  try {
+    return await Promise.race([work, deadline]);
+  } finally {
+    timer.cancel();
+  }
+}
+
 const roleOf = (p) => {
   if (p?.view === "image") return "viewer";
   if (p?.view === "markdown") return "markdown";
@@ -462,10 +477,16 @@ export default class RemoteOpen extends View {
           while (gen === this.gen && previews.queue.length) {
             const t = previews.queue.shift();
             try {
-              const got = await host.thumbnail(machine, t.path);
+              const got = await withDeadline(cx, 30_000, host.thumbnail(machine, t.path));
               Object.assign(t, { thumb: got.rel, w: got.size?.w ?? 0, h: got.size?.h ?? 0, state: "ready" });
             } catch (e) {
               Object.assign(t, { state: "failed", why: host.message(e) });
+              if (e instanceof TransferTimeout) {
+                // Don't queue hundreds of requests behind a disconnected machine.
+                for (const waiting of previews.queue.splice(0)) {
+                  Object.assign(waiting, { state: "failed", why: "Preview paused after timeout" });
+                }
+              }
             }
             // One redraw repaints every tile. Coalesce bursts but always paint the last one.
             if (gen === this.gen && Date.now() - previews.lastDraw >= 80) {
@@ -503,15 +524,18 @@ export default class RemoteOpen extends View {
       ...(t.kind === "image" ? { set: { paths: images, at: images.indexOf(t.path) } } : {}),
     };
     const gen = this.gen;
+    let expired = false;
+    const current = () => !expired && gen === this.gen;
     this.openError = null;
     this.busy = t.path;
     cx.notify();
     cx.spawn(async (cx) => {
       try {
-        await host.openFile(machine, t.path, extra);
+        await withDeadline(cx, 60_000, host.openFile(machine, t.path, extra, current));
       } catch (e) {
-        if (gen === this.gen) this.openError = host.message(e);
+        if (current()) this.openError = host.message(e);
       } finally {
+        expired = true;
         if (gen === this.gen) {
           this.busy = null;
           cx.notify();
@@ -530,17 +554,20 @@ export default class RemoteOpen extends View {
     const { machine } = m.splitAddress(p.terminal ?? "");
     const from = [term?.title || term?.name || p.terminal, machine].filter(Boolean).join(" · ");
     const count = m.galleryCount(this.tiles);
+    const failed = this.tiles.filter(t => t.state === "failed").length;
+    const pending = this.tiles.filter(t => t.state === "wait").length;
     const status =
       this.phase === "screen"
         ? `${from} · looking…`
         : this.phase === "history"
           ? `${from}${count ? ` · ${count}` : ""} · looking further back…`
-          : `${from} · ${count || "none"}`;
+          : `${from} · ${count || (this.problem ? "incomplete" : "none")}${pending ? ` · ${pending} previews left` : ""}`;
     return {
       tiles: this.tiles.map((t) => ({ ...t, busy: this.busy === t.path })),
       from: p.terminal ?? "",
       status,
-      problem: this.openError || this.problem,
+      problem: this.openError || this.problem || (failed
+        ? `${failed} preview${failed === 1 ? "" : "s"} unavailable · Click a file to open it or press R to retry` : null),
       empty: this.phase !== "done" ? "" : this.problem
         ? "Couldn’t finish reading this terminal. Check the connection and press R to retry."
         : "This terminal hasn't printed the path of an image or markdown file that's still there.",

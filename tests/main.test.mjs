@@ -45,7 +45,13 @@ function makeCx() {
     },
     focus_handle: () => ({ focus() {} }),
     stop_propagation() {},
-    timer: { every: (ms, fn) => timers.push(fn) },
+    timer: {
+      every: (ms, fn) => timers.push(fn),
+      after: (ms, fn) => {
+        const handle = setTimeout(() => fn(cx), ms);
+        return { cancel: () => clearTimeout(handle) };
+      },
+    },
     // A copy waiting for its next key command never settles: each round waits for the rest.
     async settle() {
       for (let i = 0; i < 20; i++) await Promise.race([Promise.allSettled(tasks.splice(0)), new Promise((r) => setTimeout(r, 20))]);
@@ -1176,4 +1182,78 @@ test("preview batches share four workers and redraw the final result", async () 
   assert.equal(g.tiles.length, 40);
   assert.ok(g.tiles.every(t => t.state === "ready"));
   assert.ok(cx.notified < 40);
+});
+
+test("a stalled preview batch ends with visible retry instructions and leaves tiles clickable", async () => {
+  host();
+  const paths = Array.from({ length: 10 }, (_, i) => "/tmp/shot" + i + ".png");
+  world.screen = paths.join("\n");
+  world.present = new Set(paths);
+  const exec = world.exec;
+  world.exec = (cmd, ...args) => cmd === "/usr/bin/sips" ? new Promise(() => {}) : exec(cmd, ...args);
+  world.props = { view: "gallery", terminal: "t4", overlay: "o7" };
+  const cx = makeCx();
+  const deadlines = [];
+  cx.timer.after = (_, fn) => { deadlines.push(fn); return { cancel() {} }; };
+  const g = new RemoteOpen();
+  g.init(world.props, cx);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(deadlines.length, 4);
+  for (const expire of deadlines) expire();
+  await cx.settle();
+  assert.ok(g.tiles.every(tile => tile.state === "failed"));
+  assert.match(text(byId(g.render(), "ro-problem")), /10 previews unavailable.*press R/);
+  world.exec = exec;
+  g.loadGallery(cx);
+  await cx.settle();
+  assert.ok(g.tiles.every(tile => tile.state === "ready"));
+  assert.equal(g.galleryUi().problem, null);
+});
+
+test("a late file transfer cannot open a viewer after a gallery reload", async () => {
+  host();
+  world.screen = "/tmp/pic.png";
+  world.present = new Set([world.screen]);
+  const { g, cx } = await gallery("t4");
+  let release;
+  const exec = world.exec;
+  world.exec = (cmd, args) => cmd === "/bin/sh" && args[1].includes("wc -c")
+    ? new Promise(resolve => { release = resolve; })
+    : cmd === "/bin/cp" ? (disk.set(args.at(-1), png(80, 60)), Promise.resolve({ code: 0 })) : exec(cmd, args);
+  g.openTile(0, cx);
+  await new Promise(resolve => setImmediate(resolve));
+  g.loadGallery(cx);
+  release({ code: 0, stdout: "33\n" });
+  await cx.settle();
+  assert.equal(world.overlays.length, 0);
+  assert.equal(g.busy, null);
+});
+
+test("an open that times out releases the gallery and ignores its late result", async () => {
+  host();
+  world.screen = "/tmp/pic.png";
+  world.present = new Set([world.screen]);
+  const { g, cx } = await gallery("t4");
+  let release, expire;
+  const exec = world.exec;
+  world.exec = (cmd, args) => cmd === "/bin/sh" && args[1].includes("wc -c")
+    ? new Promise(resolve => { release = resolve; })
+    : cmd === "/bin/cp" ? (disk.set(args.at(-1), png(80, 60)), Promise.resolve({ code: 0 })) : exec(cmd, args);
+  cx.timer.after = (ms, fn) => { assert.equal(ms, 60_000); expire = fn; return { cancel() {} }; };
+  g.openTile(0, cx);
+  await new Promise(resolve => setImmediate(resolve));
+  expire();
+  await cx.settle();
+  assert.equal(g.busy, null);
+  assert.match(g.galleryUi().problem, /timed out/);
+  const old = release;
+  g.openTile(0, cx);
+  await new Promise(resolve => setImmediate(resolve));
+  old({ code: 0, stdout: "33\n" });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(world.overlays.length, 0);
+  release({ code: 0, stdout: "33\n" });
+  await cx.settle();
+  assert.equal(world.overlays.length, 1);
+  assert.equal(g.galleryUi().problem, null);
 });

@@ -137,7 +137,9 @@ Shift+right-click.
 **See them all.** The menu's **All images…** shows how many the screen has and opens a window of
 tiles for images and Markdown files in the terminal. It checks the screen first, then up to
 10,000 rows of retained history, with up to 500 matches per pass. Files appear as batches finish.
-If a scan is incomplete, a message appears above the tiles. Press **R** to retry. Click a tile to open
+If a scan stops early, a message appears above the tiles. A stalled preview stops waiting after
+30 seconds. You can still click its filename to open it. An open times out after a minute.
+Press **R** to refresh the list and retry previews. Click a tile to open
 it in the viewer, then ← and → step through the rest, and so do the mouse's back and forward
 buttons, over the viewer or the gallery. The command palette's **Images in this terminal** opens
 it for the focused terminal without the menu, and so does the key command `remote-open:gallery`.

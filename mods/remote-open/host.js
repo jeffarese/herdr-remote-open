@@ -421,10 +421,11 @@ export async function sweepCache(days = 3) {
 // app. Nothing else is copied here.
 // `extra` goes into the image viewer's props: the gallery passes `set` ({paths, at}), the images
 // the viewer steps through with the arrow keys.
-export async function openFile(machine, path, extra = {}) {
+export async function openFile(machine, path, extra = {}, current = () => true) {
   if (!m.opensHere(path)) throw new Error(`remote-open only opens images, markdown, PDFs and text files, not ${m.baseName(path)}.`);
   if (m.isMarkdown(path)) {
     const got = await fetchFile(machine, path);
+    if (!current()) return;
     if (got.bytes.length > m.MARKDOWN_MAX) {
       if (!(await openInApp(got.local))) throw new Error(`macOS couldn't open ${m.baseName(path)}.`);
       return;
@@ -441,6 +442,7 @@ export async function openFile(machine, path, extra = {}) {
   }
   if (m.isImage(path)) {
     const got = await fetchFile(machine, path);
+    if (!current()) return;
     const size = m.imageSize(got.bytes);
     if (size && (size.w > 16384 || size.h > 16384 || size.w * size.h > 64e6)) {
       // Too big to decode in a Herdr window; its Mac app copes.
