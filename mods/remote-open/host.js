@@ -391,6 +391,8 @@ export async function fetchFile(machine, path, target) {
     if (bytes.length !== size) throw new Error(`${base} changed while it was copied from ${machine}. Try again.`);
     await fs.writeFile(local, bytes);
   } else {
+    // Small remote files travel through Herdr. Only scp needs an SSH target.
+    if (machine && target === undefined) target = await sshTarget(machine);
     if (machine && !target) throw new Error(`${base} is over ${m.INLINE_MAX / 1048576} MB, and ${machine} has no ssh address to copy it with.`);
     // cp, not fs, for a file here: the runtime's fs only reaches some folders.
     const r = machine
@@ -421,9 +423,8 @@ export async function sweepCache(days = 3) {
 // the viewer steps through with the arrow keys.
 export async function openFile(machine, path, extra = {}) {
   if (!m.opensHere(path)) throw new Error(`remote-open only opens images, markdown, PDFs and text files, not ${m.baseName(path)}.`);
-  const target = machine ? await sshTarget(machine) : null;
   if (m.isMarkdown(path)) {
-    const got = await fetchFile(machine, path, target);
+    const got = await fetchFile(machine, path);
     if (got.bytes.length > m.MARKDOWN_MAX) {
       if (!(await openInApp(got.local))) throw new Error(`macOS couldn't open ${m.baseName(path)}.`);
       return;
@@ -439,7 +440,7 @@ export async function openFile(machine, path, extra = {}) {
     return;
   }
   if (m.isImage(path)) {
-    const got = await fetchFile(machine, path, target);
+    const got = await fetchFile(machine, path);
     const size = m.imageSize(got.bytes);
     if (size && (size.w > 16384 || size.h > 16384 || size.w * size.h > 64e6)) {
       // Too big to decode in a Herdr window; its Mac app copes.
@@ -457,7 +458,7 @@ export async function openFile(machine, path, extra = {}) {
     });
     return;
   }
-  const local = machine ? (await fetchFile(machine, path, target)).local : path;
+  const local = machine ? (await fetchFile(machine, path)).local : path;
   const r = await exec("/usr/bin/open", [local]).catch((e) => ({ code: -1, stderr: message(e) }));
   if (r.code !== 0) throw new Error(`macOS couldn't open ${m.baseName(path)}.`);
 }
@@ -795,7 +796,7 @@ export function openGallery(address, cwd) {
 // Returns the picture's path relative to the app's folder and its size.
 export async function thumbnail(machine, path) {
   const base = m.baseName(path);
-  const full = machine ? await fetchFile(machine, path, await sshTarget(machine)) : null;
+  const full = machine ? await fetchFile(machine, path) : null;
   const svg = /\.svg$/i.test(path);
   if (full && svg) return { rel: full.rel, size: m.imageSize(full.bytes) };
   try {

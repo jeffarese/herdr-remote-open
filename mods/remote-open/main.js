@@ -149,8 +149,8 @@ export default class RemoteOpen extends View {
     const f = focused();
     const target = address || f?.shown || f?.terminal;
     const term = target && terminals().find((t) => t.address === target);
-    if (term) host.openGallery(term.address, cwdOf(term));
-    else if (!address && target) host.openGallery(target, f?.cwd ?? panes().find((p) => p.terminal === target)?.cwd ?? null);
+    const pane = target && panes().find(p => p.terminal === target);
+    if (target && (term || pane || !address)) host.openGallery(target, cwdOf(term) ?? pane?.cwd ?? (!address ? f?.cwd : null));
     else notify({ title: "No terminal for the gallery", body: address ? `There's no terminal ${address}.` : "Focus a terminal first.", level: "error", timeout: 4000 });
   }
 
@@ -280,9 +280,10 @@ export default class RemoteOpen extends View {
 
   menuTarget() {
     const tg = props()?.target ?? {};
-    const term = tg.terminal ? terminals().find((t) => t.address === tg.terminal) ?? null : null;
-    const address = term?.address ?? (typeof tg.terminal === "string" && tg.terminal ? tg.terminal : null);
-    const cwd = cwdOf(term) ?? panes().find((p) => p.pane === tg.pane)?.cwd ?? null;
+    const pane = tg.pane ? panes().find(p => p.pane === tg.pane) : null;
+    const address = tg.terminal || pane?.terminal || null;
+    const term = address ? terminals().find(t => t.address === address) ?? null : null;
+    const cwd = cwdOf(term) ?? (pane?.terminal === address ? pane.cwd : panes().find(p => p.terminal === address)?.cwd) ?? null;
     return { tg, term, address, cwd };
   }
 
@@ -389,6 +390,7 @@ export default class RemoteOpen extends View {
     const previous = this.tiles.filter(t => t.state === "ready");
     this.tiles = [];
     this.phase = "screen";
+    this.previews = { queue: [], active: 0, lastDraw: 0 };
     this.problem = null;
     this.openError = null;
     this.busy = null;
@@ -449,19 +451,33 @@ export default class RemoteOpen extends View {
     const included = new Set(tiles);
     for (const t of this.tiles) if (!included.has(t)) tiles.push(t);
     this.tiles = tiles;
+    const previews = this.previews;
+    previews.queue.push(...fresh.filter(t => t.kind === "image"));
     const { machine } = m.splitAddress(props()?.terminal ?? "");
-    cx.spawn((cx) =>
-      m.each(fresh.filter((t) => t.kind === "image"), 4, async (t) => {
-        if (gen !== this.gen) return;
+    // Screen, history and partial batches share four workers per scan.
+    while (previews.active < 4 && previews.active < previews.queue.length) {
+      previews.active++;
+      cx.spawn(async cx => {
         try {
-          const got = await host.thumbnail(machine, t.path);
-          Object.assign(t, { thumb: got.rel, w: got.size?.w ?? 0, h: got.size?.h ?? 0, state: "ready" });
-        } catch (e) {
-          Object.assign(t, { state: "failed", why: host.message(e) });
+          while (gen === this.gen && previews.queue.length) {
+            const t = previews.queue.shift();
+            try {
+              const got = await host.thumbnail(machine, t.path);
+              Object.assign(t, { thumb: got.rel, w: got.size?.w ?? 0, h: got.size?.h ?? 0, state: "ready" });
+            } catch (e) {
+              Object.assign(t, { state: "failed", why: host.message(e) });
+            }
+            // One redraw repaints every tile. Coalesce bursts but always paint the last one.
+            if (gen === this.gen && Date.now() - previews.lastDraw >= 80) {
+              previews.lastDraw = Date.now();
+              cx.notify();
+            }
+          }
+        } finally {
+          if (--previews.active === 0 && gen === this.gen) cx.notify();
         }
-        if (gen === this.gen) cx.notify();
-      }),
-    );
+      });
+    }
   }
 
   // An image opens in the viewer with the gallery's images to step through; markdown in its own.

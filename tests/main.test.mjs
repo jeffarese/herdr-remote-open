@@ -1139,3 +1139,41 @@ test("a tile still opens its own path when history prepends more tiles after ren
   await cx.settle();
   assert.match(text(byId(g.render(), "ro-problem")), /new.png/);
 });
+
+test("a menu with just a pane ID still resolves the remote folder for relative paths", async () => {
+  host();
+  world.terminals = [];
+  world.panes = [{ pane: "p42", terminal: "studio/t42", cwd: "/tmp/outputs" }];
+  world.screen = "final.png";
+  world.present = new Set(["/tmp/outputs/final.png"]);
+  world.props = { tab: "pane", target: { pane: "p42" }, overlay: "o10" };
+  const cx = makeCx();
+  const menu = new RemoteOpen();
+  menu.init(world.props, cx);
+  await cx.settle();
+  assert.equal(menu.items()[0].job.path, "/tmp/outputs/final.png");
+  assert.equal(menu.items()[0].job.machine, "studio");
+});
+
+test("preview batches share four workers and redraw the final result", async () => {
+  host();
+  world.terminals = [];
+  const paths = Array.from({length: 40}, (_, i) => "/tmp/shot" + i + ".png");
+  world.history = paths.join("\n");
+  world.screen = paths.slice(-10).join("\n");
+  world.present = new Set(paths);
+  let running = 0, peak = 0;
+  const exec = world.exec;
+  world.exec = async (...args) => {
+    if (args[0] !== "/usr/bin/sips") return exec(...args);
+    peak = Math.max(peak, ++running);
+    await new Promise(resolve => setImmediate(resolve));
+    running--;
+    return exec(...args);
+  };
+  const { g, cx } = await gallery("t4");
+  assert.equal(peak, 4);
+  assert.equal(g.tiles.length, 40);
+  assert.ok(g.tiles.every(t => t.state === "ready"));
+  assert.ok(cx.notified < 40);
+});

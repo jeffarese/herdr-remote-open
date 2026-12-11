@@ -135,8 +135,9 @@ pane that sends right-clicks to its program, as Claude Code's fullscreen view do
 Shift+right-click.
 
 **See them all.** The menu's **All images…** shows how many the screen has and opens a window of
-tiles: every image and markdown file the terminal printed, in the order it printed them. It shows
-the screen's at once, then adds the ones further back in a shell's history. Click a tile to open
+tiles for images and Markdown files in the terminal. It checks the screen first, then up to
+10,000 rows of retained history, with up to 500 matches per pass. Files appear as batches finish.
+If a scan is incomplete, a message appears above the tiles. Press **R** to retry. Click a tile to open
 it in the viewer, then ← and → step through the rest, and so do the mouse's back and forward
 buttons, over the viewer or the gallery. The command palette's **Images in this terminal** opens
 it for the focused terminal without the menu, and so does the key command `remote-open:gallery`.
