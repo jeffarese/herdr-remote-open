@@ -1065,3 +1065,43 @@ test("scrolled-up attached panes read the visible viewport and failed remote bat
   assert.deepEqual(empty, []);
   assert.equal(batches, 1, "stops after the first failing batch");
 });
+
+test("truncated attached history falls back to core while preserving the newest rows", async () => {
+  host();
+  world.history = "/old/missed.png";
+  world.present = new Set(["/old/missed.png", "/new/attached.png"]);
+  const row = s => ({ cells: [...s].map(text => ({ text })), wrapped: false });
+  world.terminalRows = (_, from, count) => ({ total: 400, rows: from === 0 || from === 272 ?
+    Array.from({ length: count }, () => row("/new/attached.png")) : [] });
+  try {
+    assert.deepEqual(await hostjs.terminalFiles("studio/t5", "/", 20, m.HISTORY_LINES), ["/new/attached.png", "/old/missed.png"]);
+  } finally {
+    world.terminalRows = null;
+  }
+});
+
+test("a hung remote file check returns earlier batches and reports an incomplete scan", async () => {
+  host();
+  const paths = Array.from({length: 210}, (_, i) => "/tmp/shot" + i + ".png");
+  world.screen = paths.join("\n");
+  world.present = new Set(paths);
+  const exec = world.exec;
+  let batches = 0;
+  let first = [];
+  const problems = [];
+  world.exec = (...args) => ++batches === 1 ? exec(...args) : new Promise(() => {});
+  const realNow = Date.now;
+  let clock = realNow();
+  Date.now = () => clock;
+  try {
+    const files = await hostjs.terminalFiles("studio/t4", "/", 500, 0,
+      async ms => { await new Promise(resolve => setImmediate(resolve)); if (batches === 2) clock += ms; },
+      { problem: p => problems.push(p), progress: files => { first = [...files]; } });
+    assert.equal(first.length, 200);
+    assert.deepEqual(files, first);
+    assert.deepEqual(problems, ["File check incomplete"]);
+    assert.equal(batches, 2);
+  } finally {
+    Date.now = realNow;
+  }
+});

@@ -656,7 +656,7 @@ async function raceTimeout(promise, ms, sleep) {
 
 // Reads rows straight from an attached terminal view when Herdr exposes them: instant, complete
 // scrollback without `hc read` timing out, and with soft-wrapped lines kept intact.
-function readAttachedRows(address, lines) {
+async function readAttachedRows(address, lines, sleep, scan) {
   if (typeof terminalRows !== "function") return null;
   try {
     const head = terminalRows(address, 0, 1);
@@ -678,15 +678,22 @@ function readAttachedRows(address, lines) {
       start = Math.max(0, total - want);
       end = total;
     }
-    const rows = [];
-    for (let from = start; from < end; ) {
-      const chunk = terminalRows(address, from, Math.min(128, end - from));
+    // Read from the newest end so a disappearing view still gives us recent files.
+    // Keep only text between chunks: 10,000 rows of cell objects can fill the JS heap.
+    const chunks = [];
+    let cursor = end;
+    while (cursor > start) {
+      if (scan?.cancelled?.()) return null;
+      const from = Math.max(start, cursor - 128);
+      const chunk = terminalRows(address, from, cursor - from);
       if (!chunk?.rows?.length) break;
-      rows.push(...chunk.rows);
-      from += chunk.rows.length;
+      chunks.push(m.joinTerminalRows(chunk.rows));
+      if (chunk.rows.length < cursor - from) break;
+      cursor = from;
+      if (sleep && cursor > start && chunks.length % 4 === 0) await sleep(1);
     }
-    if (!rows.length) return null;
-    return { text: m.joinTerminalRows(rows), total, screenLen };
+    if (!chunks.length) return null;
+    return { text: chunks.reverse().join(""), total, screenLen, incomplete: cursor > start };
   } catch {
     return null;
   }
@@ -698,28 +705,40 @@ async function readHc(address, lines, sleep) {
   return r && r.code === 0 ? r.stdout : null;
 }
 
-async function readTerminal(address, lines = 0, sleep = null) {
-  const attached = readAttachedRows(address, lines);
-  if (attached !== null) {
-    // When the attached view only holds the active screen (e.g. freshly attached or alt-screen),
-    // history reads also ask hc so older scrollback in herdr-core isn't lost.
-    if (lines > 0 && attached.total <= attached.screenLen) {
-      const older = await readHc(address, lines, sleep);
-      if (older) return `${older}\n${attached.text}`;
-    }
-    return attached.text;
-  }
-  return readHc(address, lines, sleep);
+async function readTerminal(address, lines = 0, sleep = null, scan = null) {
+  const attached = await readAttachedRows(address, lines, sleep, scan);
+  if (scan?.cancelled?.()) return null;
+  if (attached && !attached.incomplete && !(lines > 0 && attached.total <= attached.screenLen)) return attached.text;
+  const older = await readHc(address, lines, sleep);
+  if (older === null) scan?.problem?.(lines ? "History unavailable" : "Screen unavailable");
+  if (!attached) return older;
+  return older ? `${older}\n${attached.text}` : attached.text;
 }
 
-async function existingFiles(machine, cwd, candidates, max) {
+async function existingFiles(machine, cwd, candidates, max, sleep = null, scan = null) {
   const clean = candidates.filter((p) => typeof p === "string" && p.length > 0 && p.length <= 4096 && !m.hasControl(p));
   const out = [];
   const seen = new Set();
-  for (let i = 0; i < clean.length && out.length < max; i += EXISTING_BATCH) {
-    const batch = clean.slice(i, i + EXISTING_BATCH);
-    const e = await exec("/bin/sh", ["-c", EXISTING, "sh", cwd || "/", ...batch], machine ? { on: machine, timeout: 10_000 } : { timeout: 10_000 }).catch(() => null);
-    if (!e || e.code !== 0) break;
+  // Bound the entire scan, not just each batch. A disconnected peer may never
+  // settle an exec. A long list of long paths can also exceed the OS argv limit.
+  const deadline = Date.now() + 10_000;
+  for (let i = 0; i < clean.length && out.length < max;) {
+    if (scan?.cancelled?.()) break;
+    const batch = [];
+    let length = 0;
+    while (i < clean.length && batch.length < EXISTING_BATCH && length < 32_000) {
+      length += clean[i].length + 1;
+      batch.push(clean[i++]);
+    }
+    const timeout = deadline - Date.now();
+    const e = timeout <= 0 ? null : await raceTimeout(
+      exec("/bin/sh", ["-c", EXISTING, "sh", cwd || "/", ...batch], machine ? { on: machine, timeout } : { timeout }).catch(() => null),
+      timeout, sleep,
+    );
+    if (!e || e.code !== 0) {
+      scan?.problem?.("File check incomplete");
+      break;
+    }
     for (const line of e.stdout.split("\n")) {
       if (!line.startsWith("/")) continue;
       const p = m.normalize(line);
@@ -728,6 +747,7 @@ async function existingFiles(machine, cwd, candidates, max) {
       out.push(p);
       if (out.length >= max) break;
     }
+    if (i < clean.length && out.length && out.length < max) scan?.progress?.(out);
   }
   return out;
 }
@@ -741,22 +761,22 @@ export async function resolveInTerminal(address, cwd, raw, sleep = null) {
     if (!text) continue;
     const candidates = m.contextualCandidates(text, raw);
     if (!candidates.length) continue;
-    const found = await existingFiles(machine, cwd, candidates, 1);
+    const found = await existingFiles(machine, cwd, candidates, 1, sleep);
     if (found.length) return found[0];
   }
   return null;
 }
 
 // The gallery reads `lines` of history as well, once it has shown what's on the screen.
-export async function terminalFiles(address, cwd, max = 5, lines = 0, sleep = null) {
+export async function terminalFiles(address, cwd, max = 5, lines = 0, sleep = null, scan = null) {
   if (!address) return [];
   const { machine } = m.splitAddress(address);
-  const text = await readTerminal(address, lines, sleep);
-  if (!text) return [];
+  const text = await readTerminal(address, lines, sleep, scan);
+  if (!text || scan?.cancelled?.()) return [];
   // Generous candidate budget: paths with spaces and directory-relative paths emit multiple candidates.
   const found = m.filePaths(text, Math.min(Math.max(64, max * 6), 2000));
   if (!found.length) return [];
-  return existingFiles(machine, cwd, found, max);
+  return existingFiles(machine, cwd, found, max, sleep, scan);
 }
 
 // ---------------------------------------------------------------------------
