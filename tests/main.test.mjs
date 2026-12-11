@@ -1011,7 +1011,8 @@ test("a hanging hc read times out instead of leaving the gallery stuck on lookin
     await new Promise((r) => setTimeout(r, 120));
     assert.equal(g.phase, "done");
     assert.deepEqual(g.tiles, []);
-    assert.match(text(byId(g.render(), "ro-bar")), /Slow peer · studio · none/);
+    assert.match(text(byId(g.render(), "ro-problem")), /History unavailable/);
+    assert.match(text(byId(g.render(), "ro-gallery-body")), /press R to retry/);
   } finally {
     Date.now = realNow;
   }
@@ -1104,4 +1105,37 @@ test("a hung remote file check returns earlier batches and reports an incomplete
   } finally {
     Date.now = realNow;
   }
+});
+
+test("a failed refresh keeps good tiles, reports the problem inline, and R recovers", async () => {
+  host();
+  world.screen = "/tmp/pic.png";
+  world.present = new Set([world.screen]);
+  const { g, cx } = await gallery("t4");
+  const exec = world.exec;
+  world.exec = async () => ({ code: 1, stdout: "", stderr: "offline" });
+  g.galleryUi().act.key({ key: "r" }, cx);
+  await cx.settle();
+  assert.equal(g.tiles[0].name, "pic.png");
+  assert.match(text(byId(g.render(), "ro-problem")), /File check incomplete.*previous results/);
+  world.exec = exec;
+  world.screen = "/tmp/new.png";
+  world.present = new Set([world.screen]);
+  g.galleryUi().act.key({ key: "r" }, cx);
+  await cx.settle();
+  assert.deepEqual(g.tiles.map(t => t.name), ["new.png"]);
+  assert.equal(g.galleryUi().problem, null);
+});
+
+test("a tile still opens its own path when history prepends more tiles after render", async () => {
+  host();
+  world.screen = "/tmp/new.png";
+  world.present = new Set([world.screen]);
+  const { g, cx } = await gallery("t4");
+  const tile = byId(g.render(), "gt-0");
+  g.place(["/tmp/new.png", "/tmp/old.png"], g.gen, cx);
+  tile.handlers.on_click({}, cx);
+  assert.equal(g.busy, "/tmp/new.png");
+  await cx.settle();
+  assert.match(text(byId(g.render(), "ro-problem")), /new.png/);
 });

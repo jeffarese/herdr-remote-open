@@ -246,7 +246,7 @@ function tile(t, it, i, ui) {
       .tooltip(it.state === "failed" ? `${it.path}\n${it.why ?? "Couldn't make a preview."}` : it.path)
       .accessibility_label(`Open ${it.name}`)
       .role("button")
-      .on_click((_e, cx) => ui.act.open(i, cx)),
+      .on_click((_e, cx) => ui.act.open(it.path, cx)),
   )
     .child(
       h_flex()
@@ -286,7 +286,7 @@ export function gallery(ui) {
         .child(div().flex_shrink_0().font_semibold().whitespace_nowrap().child("All images"))
         .child(div().min_w(0).truncate().text_size(11.5).text_color(t.dim).tooltip(ui.from).child(ui.status)),
     )
-    .child(button(t, "ro-reload", "refresh", "Look again", (cx) => ui.act.reload(cx)))
+    .child(button(t, "ro-reload", "refresh", "Look again (R)", (cx) => ui.act.reload(cx)))
     .child(button(t, "ro-close", "x", "Close (Esc)", (cx) => ui.act.close(cx)));
 
   const body = div()
@@ -322,6 +322,9 @@ export function gallery(ui) {
     (d, cx) => ui.act.step(d, cx),
   )
     .child(bar)
+    .when(Boolean(ui.problem), el => el.child(
+      div().id("ro-problem").flex_none().w_full().px(12).py(6).text_size(12)
+        .bg(t.surface).text_color(t.foreground).truncate().tooltip(ui.problem ?? "").child(ui.problem ?? "")))
     .child(body);
 }
 

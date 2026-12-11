@@ -386,30 +386,47 @@ export default class RemoteOpen extends View {
     const gen = ++this.gen;
     const p = props() ?? {};
     const cwd = cwdOf(terminals().find((t) => t.address === p.terminal)) ?? p.cwd ?? null;
+    const previous = this.tiles.filter(t => t.state === "ready");
     this.tiles = [];
     this.phase = "screen";
+    this.problem = null;
+    this.openError = null;
     this.busy = null;
     if (!p.terminal) {
       this.phase = "done";
+      this.problem = "Terminal unavailable";
       cx.notify();
       return;
     }
     cx.notify();
     cx.spawn(async (cx) => {
       const sleep = (ms) => cx.sleep(ms);
+      const cancelled = () => gen !== this.gen;
+      const progress = (paths) => {
+        if (cancelled()) return;
+        this.place(paths, gen, cx);
+        cx.notify();
+      };
+      const scan = {
+        cancelled, progress,
+        problem: (reason) => { if (!cancelled()) this.problem = reason; },
+      };
       try {
-        const screen = await host.terminalFiles(p.terminal, cwd, m.GALLERY_MAX, 0, sleep).catch(() => []);
-        if (gen !== this.gen) return;
-        this.place(screen, gen, cx);
+        const screen = await host.terminalFiles(p.terminal, cwd, m.GALLERY_MAX, 0, sleep, scan);
+        if (cancelled()) return;
         this.phase = "history";
-        cx.notify();
-        const all = await host.terminalFiles(p.terminal, cwd, m.GALLERY_MAX, m.HISTORY_LINES, sleep).catch(() => []);
-        if (gen !== this.gen) return;
+        progress(screen);
+        const all = await host.terminalFiles(p.terminal, cwd, m.GALLERY_MAX, m.HISTORY_LINES, sleep, scan);
+        if (cancelled()) return;
         this.place(all, gen, cx);
-        this.phase = "done";
-        cx.notify();
+      } catch {
+        scan.problem("Scan interrupted");
       } finally {
-        if (gen === this.gen && this.phase !== "done") {
+        if (!cancelled()) {
+          if (this.problem && !this.tiles.length && previous.length) {
+            this.tiles = previous;
+            this.problem += " · showing previous results";
+          }
           this.phase = "done";
           cx.notify();
         }
@@ -429,7 +446,8 @@ export default class RemoteOpen extends View {
       fresh.push(tile);
       return tile;
     });
-    for (const t of this.tiles) if (!tiles.includes(t)) tiles.push(t);
+    const included = new Set(tiles);
+    for (const t of this.tiles) if (!included.has(t)) tiles.push(t);
     this.tiles = tiles;
     const { machine } = m.splitAddress(props()?.terminal ?? "");
     cx.spawn((cx) =>
@@ -468,12 +486,21 @@ export default class RemoteOpen extends View {
       ...(p.terminal ? { terminal: p.terminal, cwd } : {}),
       ...(t.kind === "image" ? { set: { paths: images, at: images.indexOf(t.path) } } : {}),
     };
+    const gen = this.gen;
+    this.openError = null;
     this.busy = t.path;
     cx.notify();
     cx.spawn(async (cx) => {
-      await host.openFile(machine, t.path, extra).catch((e) => fail(`Couldn't open ${t.name}`, e));
-      this.busy = null;
-      cx.notify();
+      try {
+        await host.openFile(machine, t.path, extra);
+      } catch (e) {
+        if (gen === this.gen) this.openError = host.message(e);
+      } finally {
+        if (gen === this.gen) {
+          this.busy = null;
+          cx.notify();
+        }
+      }
     });
   }
 
@@ -497,15 +524,23 @@ export default class RemoteOpen extends View {
       tiles: this.tiles.map((t) => ({ ...t, busy: this.busy === t.path })),
       from: p.terminal ?? "",
       status,
-      empty: this.phase === "done" ? "This terminal hasn't printed the path of an image or markdown file that's still there." : "",
+      problem: this.openError || this.problem,
+      empty: this.phase !== "done" ? "" : this.problem
+        ? "Couldn’t finish reading this terminal. Check the connection and press R to retry."
+        : "This terminal hasn't printed the path of an image or markdown file that's still there.",
       handle: this.handle,
       barHeight: host.BAR,
       act: {
-        open: (i, cx) => this.openTile(i, cx),
+        // History can prepend rows between a render and a click.
+        open: (path, cx) => this.openTile(this.tiles.findIndex(t => t.path === path), cx),
         step: (d, cx) => this.stepTile(d, cx),
         reload: (cx) => this.loadGallery(cx),
         close: () => closeOverlay(p.overlay),
-        key: (e) => e.key === "escape" && closeOverlay(p.overlay),
+        key: (e, cx) => {
+          if (e.key === "escape") closeOverlay(p.overlay);
+          else if (e.key === "r") this.loadGallery(cx);
+          else if (e.key === "left" || e.key === "right") this.stepTile(e.key === "left" ? -1 : 1, cx);
+        },
       },
     };
   }
