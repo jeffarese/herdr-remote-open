@@ -402,3 +402,20 @@ test("linkClick keeps relative context and source terminal through parseClicks",
   assert.equal(round[0].raw, "single_14/hero.png");
   assert.equal(round[1].path, null);
 });
+
+test("gallery keeps Unicode names, shell escapes, trailing punctuation and colored paths", () => {
+  const paths = m.filePaths([
+    "images/écrans/图.png",
+    "  /tmp/mañana-🖼.png.",
+    "  ./designs/First\\ draft\\ \\(2\\).webp",
+    "  \x1b[32m/tmp/色\x1b[0m/one.md:8",
+    "  https://example.com/écrans/图.png?download=preview.png",
+  ].join("\n"), 64);
+  assert.deepEqual(paths, ["/tmp/色/one.md", "./designs/First draft (2).webp", "/tmp/mañana-🖼.png", "images/écrans/图.png"]);
+  assert.ok(m.filePaths("/tmp/Imágenes/\n  résumé.png").includes("/tmp/Imágenes/résumé.png"));
+});
+
+test("long terminal payloads do not hide files on either side", () => {
+  const output = "/tmp/start.png\n" + "a/".repeat(50000) + "b".repeat(50000) + ".log\n/tmp/end.png";
+  assert.deepEqual(m.filePaths(output), ["/tmp/end.png", "/tmp/start.png"]);
+});

@@ -392,10 +392,14 @@ export function decodeUtf8(bytes) {
 
 const EXT = [...IMAGE_EXTS, ...MARKDOWN_EXTS].join("|");
 const QUOTED = new RegExp(`(["'\`])((?:file://)?[^"'\`\\n]*?\\.(?:${EXT}))\\1`, "gi");
-const BARE = new RegExp(`(?:file://)?(?:~/|\\.{1,2}/|/)?[A-Za-z0-9._@%+~-]*(?:/[A-Za-z0-9._@%+~-]+)*\\.(?:${EXT})(?![A-Za-z0-9])`, "gi");
+// Consume a whole token before checking its suffix. Searching for an extension
+// from every position in a long log line or base64 payload is quadratic.
+const PATH_TOKEN = /(?:file:\/\/)?(?:[\p{L}\p{M}\p{N}\p{So}._@%+~/-]|\\[ ()[\]])+/giu;
+const FILE_END = new RegExp('\\.(?:' + EXT + ')(?=\\.*$)', 'i');
+const unescapePath = path => path.replace(/\\([ ()[\]])/g, "$1");
+const terminalLines = text => String(text ?? "").replace(/\x1b\[[0-9;:]*m/g, "").split("\n");
 const URL_SPAN = /https?:\/\/[^\s"'\`<>()]+/gi;
 const DIR_QUOTED = /(["'\`])((?:file:\/\/)?[^"'\`\n]+?\/)\1/g;
-const DIR_BARE = /(?:file:\/\/)?(?:~\/|\.{1,2}\/|\/)?[A-Za-z0-9._@%+~-]+(?:\/[A-Za-z0-9._@%+~-]+)*\/(?=$|[\s),;:\]}'"\`]|\.(?:[\s),;:\]}'"\`]|$))/g;
 const DIR_HEADER = /^\s*(?:[-*•]\s+)?((?:~\/|\/)[^"'\`<>|\n]+?):\s*$/;
 
 // Joins rows from Herdr's terminalRows() into text, keeping soft-wrapped lines whole.
@@ -473,6 +477,7 @@ function cleanDir(raw) {
 // Explicit directory paths printed on a line (trailing "/" or "ls -R"-style "/dir:" headers),
 // skipping URLs so "https://host/a/" is never mistaken for a folder.
 function lineDirs(line) {
+  if (!line.includes("/")) return [];
   const dirs = [];
   const seen = new Set();
   const add = (raw) => {
@@ -490,11 +495,13 @@ function lineDirs(line) {
     quoted.push([m.index, m.index + m[0].length]);
     add(m[2]);
   }
-  for (const m of line.matchAll(DIR_BARE)) {
+  for (const m of line.matchAll(PATH_TOKEN)) {
+    if (!m[0].endsWith("/") && !m[0].endsWith("/.")) continue;
+    const dir = unescapePath(m[0].replace(/\.$/, ""));
     if (inUrl(m.index) || quoted.some(([a, b]) => m.index >= a && m.index < b)) continue;
-    const long = withSpaces(line, m.index, m[0]);
+    const long = withSpaces(line, m.index, dir);
     if (long) add(long);
-    add(m[0]);
+    add(dir);
   }
   const hdr = line.match(DIR_HEADER);
   if (hdr) {
@@ -575,7 +582,7 @@ function cleanViewable(raw) {
 // offered both as printed (for the terminal's folder) and joined with explicit directory headers printed
 // above them; the machine drops whichever aren't files there.
 export function filePaths(text, max = 8) {
-  const lines = String(text ?? "").split("\n");
+  const lines = terminalLines(text);
   const dirsByLine = lines.map(lineDirs);
   const seen = new Set();
   const out = [];
@@ -585,22 +592,26 @@ export function filePaths(text, max = 8) {
     out.push(p);
   };
   for (let i = lines.length - 1; i >= 0 && out.length < max; i--) {
+    if (!lines[i].includes(".")) continue;
     const found = [];
-    const spans = [];
+    const spans = [...lines[i].matchAll(URL_SPAN)].map(m => [m.index, m.index + m[0].length]);
     for (const m of lines[i].matchAll(QUOTED)) {
+      if (spans.some(([a, b]) => m.index >= a && m.index < b)) continue;
       found.push({ at: m.index, path: m[2] });
       spans.push([m.index, m.index + m[0].length]);
     }
     // A quoted path's tail ("Shot.png" of "My Shot.png") isn't a path of its own.
-    for (const m of lines[i].matchAll(BARE)) {
+    for (const m of lines[i].matchAll(PATH_TOKEN)) {
+      if (!FILE_END.test(m[0])) continue;
+      const bare = unescapePath(m[0].replace(/\.+$/, ""));
       if (spans.some(([a, b]) => m.index >= a && m.index < b)) continue;
-      for (const full of wrappedContinuations(lines, i, m.index, m[0])) found.push({ at: m.index + 0.75, path: full });
+      for (const full of wrappedContinuations(lines, i, m.index, bare)) found.push({ at: m.index + 0.75, path: full });
       // An unquoted path with spaces ("/Users/x/Desktop/Screenshot … at 20.12.45.png") ends in a
       // bare match too: offer the path from where it starts on the line as well, first. The
       // machine keeps whichever is a file.
-      const long = withSpaces(lines[i], m.index, m[0]);
+      const long = withSpaces(lines[i], m.index, bare);
       if (long) found.push({ at: m.index + 0.5, path: long });
-      found.push({ at: m.index, path: m[0] });
+      found.push({ at: m.index, path: bare });
     }
     found.sort((a, b) => b.at - a.at);
     for (const f of found) {
@@ -637,7 +648,7 @@ export function filePaths(text, max = 8) {
 // printed above it in `text` (and any wrapped-line prefix).
 export function contextualCandidates(text, rel) {
   if (typeof rel !== "string" || !rel || rel.startsWith("/") || rel.startsWith("~/") || hasControl(rel)) return [];
-  const lines = String(text ?? "").split("\n");
+  const lines = terminalLines(text);
   const dirsByLine = lines.map(lineDirs);
   const seen = new Set();
   const out = [];
