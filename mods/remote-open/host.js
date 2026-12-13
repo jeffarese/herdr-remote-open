@@ -6,6 +6,7 @@ import { exec, hc, appHome, home, notify, openOverlay, panes, terminalRows } fro
 import * as fs from "fs/promises";
 import net from "net";
 import * as m from "./model.js";
+import { CODEX_LINKS, CODEX_FOLDER } from "./codex.js";
 
 export const MOD = "remote-open";
 export const VIEWER_KEY = "remote-open-viewer";
@@ -379,7 +380,9 @@ export async function fetchFile(machine, path, target) {
   }
   if (size > m.MAX_FILE) throw new Error(`${base} is ${Math.round(size / 1048576)} MB, more than remote-open copies.`);
   await fs.mkdir(cacheDir(), { recursive: true });
-  const name = m.cacheName(machine, path, Date.now());
+  // Keep the original page and launcher inert, even if someone browses the cache.
+  const action = m.artifactAction(path);
+  const name = m.cacheName(machine, path, Date.now()) + (action === "source" || action === "preview" ? ".txt" : "");
   const local = `${cacheDir()}/${name}`;
   const rel = `data/${MOD}/cache/${name}`;
   const failed = (e) => ({ code: -1, stderr: message(e) });
@@ -503,6 +506,72 @@ async function expandHome(machine, path) {
   return m.normalize(`${dir}/${path.slice(2)}`);
 }
 
+// Fullscreen Codex links. Pass only the terminal's local ID to hc on its own
+// machine. Never pick a machine, command or local destination from the reply.
+export async function codexLinks(address, cwd, term) {
+  const { machine, id } = m.splitAddress(address);
+  if (!/^t[a-z0-9]+$/i.test(id)) throw new Error("No terminal available.");
+  // The shell can have started in a different folder from the Codex process.
+  let foreground = term?.foreground;
+  if (!foreground?.cwd) {
+    try {
+      const current = await hc(["get", address, "--json"]);
+      if (current.code === 0) foreground = JSON.parse(current.stdout).foreground ?? foreground;
+    } catch {
+      // Fall back to the pane's folder if the foreground process is unavailable.
+    }
+  }
+  cwd = foreground?.cwd ?? cwd;
+  if (!cwd?.startsWith("/") || m.hasControl(cwd)) throw new Error("No terminal folder available.");
+  const argv = foreground?.argv ?? term?.argv;
+  const resume = Array.isArray(argv) && argv.includes("resume") && argv.find((s) => /^[\da-f-]{36}$/i.test(s));
+  const r = await exec("/usr/bin/env", ["python3", "-I", "-c", CODEX_LINKS, id, cwd, resume || ""], { on: machine, timeout: 8000 }).catch(() => null);
+  if (r?.code !== 0) throw new Error(`Couldn't read Codex links on ${machine ?? "this Mac"}. Check Python 3, hc and Codex history.`);
+  const links = JSON.parse(r.stdout);
+  if (links === null) throw new Error("Several replies match. Scroll to show more of the reply.");
+  const out = [];
+  for (const [label, raw, directory = false] of links) {
+    const path = m.codexPath(raw, cwd, directory === true);
+    if (path && typeof label === "string" && label && !m.hasControl(label)) out.push({ label, path, directory: directory === true });
+  }
+  if (links.length && !out.length) throw new Error("Found Codex links, but none of these file types are supported.");
+  return out;
+}
+
+// Standalone HTML gets an opaque origin. Stream the page into a fixed frame as
+// base64 so its contents can never change the wrapper or read adjacent files.
+const FRAME = `set -e
+{
+  printf '%s' '<!doctype html><meta charset="utf-8"><title>Codex preview</title><style>body{margin:0}iframe{display:block;width:100%;height:100vh;border:0}</style><iframe sandbox="allow-scripts" src="data:text/html;charset=utf-8;base64,'
+  /usr/bin/base64 < "$1"
+  printf '%s' '"></iframe>'
+} > "$2"`;
+
+async function openArtifact(machine, path, action) {
+  const name = m.baseName(path);
+  const { local } = await fetchFile(machine, path);
+  if (action === "download") {
+    const saved = await saveToDownloads(local, name);
+    notify({ title: "Saved to Downloads", body: saved, level: "success" });
+    return;
+  }
+  if (action === "source") {
+    // TextEdit sees a .txt copy. Never ask Launch Services to open a .command.
+    const r = await exec("/usr/bin/open", ["-e", local]);
+    if (r.code !== 0) throw new Error(`Couldn't show the source of ${name}.`);
+    return;
+  }
+  const preview = `${local}.html`;
+  try {
+    const r = await exec("/bin/sh", ["-c", FRAME, "sh", local, preview], { timeout: 30_000 });
+    if (r.code !== 0) throw new Error(`Couldn't prepare a preview of ${name}.`);
+    await quarantine(preview);
+    if (!(await openInApp(preview))) throw new Error(`Couldn't open a preview of ${name}.`);
+  } finally {
+    await fs.unlink(local).catch(() => {});
+  }
+}
+
 // What the menu or a ⌘-click asked for (model.linkTarget / model.linkClick): a page, or a file on its machine.
 export async function openTarget(t, cx) {
   if (t.kind === "web") return openWeb(t.machine, t.url, cx);
@@ -510,7 +579,10 @@ export async function openTarget(t, cx) {
   const sleep = cx?.sleep ? (ms) => cx.sleep(ms) : null;
   if (t.path) {
     try {
-      return await openFile(t.machine, await expandHome(t.machine, t.path), extra);
+      const path = await expandHome(t.machine, t.path);
+      const action = t.codex ? m.codexAction(path) : m.artifactAction(path);
+      if (action) return await openArtifact(t.machine, path, action);
+      return await openFile(t.machine, path, extra);
     } catch (e) {
       if (e?.code !== "ENOENT" || !t.raw || !t.terminal) throw e;
       const resolved = await resolveInTerminal(t.terminal, t.cwd ?? null, t.raw, sleep);
@@ -794,8 +866,20 @@ export async function terminalFiles(address, cwd, max = 5, lines = 0, sleep = nu
 export const GALLERY_KEY = "remote-open-gallery";
 
 // A window of tiles for every image and markdown file the terminal printed (main.js fills it).
-export function openGallery(address, cwd) {
-  openOverlay({ mod: MOD, kind: "window", key: GALLERY_KEY, width: 884, height: 620, props: { view: "gallery", terminal: address, cwd: cwd ?? null } });
+export function openGallery(address, cwd, directory) {
+  openOverlay({ mod: MOD, kind: "window", key: GALLERY_KEY, width: 884, height: 620, props: { view: "gallery", terminal: address, cwd: cwd ?? null, ...(directory ? { directory } : {}) } });
+}
+
+export async function directoryFiles(address, directory, scan) {
+  const { machine } = m.splitAddress(address);
+  const args = ["python3", "-I", "-c", CODEX_FOLDER, directory, String(m.GALLERY_MAX), ...m.IMAGE_EXTS, ...m.MARKDOWN_EXTS];
+  const r = await exec("/usr/bin/env", args, { on: machine, timeout: 8000 });
+  if (r.code !== 0) throw new Error("Folder unavailable");
+  const names = JSON.parse(r.stdout);
+  if (names.length > m.GALLERY_MAX) scan.problem("Folder has more files than the gallery can display");
+  return names.slice(0, m.GALLERY_MAX)
+    .filter(name => typeof name === "string" && !name.startsWith(".") && !name.includes("/") && !m.hasControl(name) && m.isViewable(name))
+    .map(name => `${directory}/${name}`);
 }
 
 // A tile's picture: a PNG no bigger than THUMB_PX a side, made by sips into the cache, so the

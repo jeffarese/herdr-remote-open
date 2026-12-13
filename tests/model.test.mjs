@@ -282,6 +282,12 @@ test("mod.json's link rules reach link.js with every click that could be ours", 
     assert.ok(rule("file").test(`/tmp/A.${ext.toUpperCase()}`), ext);
   }
   assert.equal(rule("file").test("/tmp/a.html"), false);
+  assert.ok(rule("url").test("file:///tmp/My%20image.png"));
+  for (const ext of ["html", "htm", "zip", "command"]) {
+    assert.ok(rule("file").test(`.codex-artifacts/test/a.${ext}`));
+    assert.ok(rule("file").test(`/tmp/.codex-artifacts/a.${ext}`));
+    assert.equal(rule("file").test(`/tmp/a.${ext}`), false);
+  }
   const pages = [
     "http://localhost:5173/",
     "http://127.0.0.1:8080/x",
@@ -294,7 +300,7 @@ test("mod.json's link rules reach link.js with every click that could be ours", 
   for (const page of pages) assert.ok(rule("url").test(page), page);
   assert.equal(rule("url").test("https://example.com/docs"), false);
   // The palette's own command is one the watcher answers.
-  assert.deepEqual(mod.palette.map((p) => p.command), ["mod.open", "remote-open.gallery"]);
+  assert.deepEqual(mod.palette.map((p) => p.command), ["mod.open", "remote-open.gallery", "remote-open.codex"]);
 });
 
 test("netstat says which loopback ports listen and which have a connection open", () => {
@@ -423,4 +429,31 @@ test("long terminal payloads do not hide files on either side", () => {
 test("the gallery keeps filename qualifiers without swallowing link or tool parentheses", () => {
   assert.deepEqual(m.filePaths("Write(/tmp/result(2).png)\n![image](./crop[final].jpg)\n/tmp/(round 1)/doc.md"),
     ["/tmp/(round 1)/doc.md", "./crop[final].jpg", "/tmp/result(2).png"]);
+});
+
+test("Codex file links resolve on the pane's machine, including a file URI delivered as a URL", () => {
+  for (const link of [file("file:///tmp/Day%201.png"), url("file:///tmp/Day%201.png")]) {
+    assert.equal(m.linkClick(click(link)).path, "/tmp/Day 1.png");
+    assert.equal(m.linkClick(click(link, { terminal: "t5", machine: null })), null);
+  }
+  assert.equal(m.codexPath("file:///tmp/Day%25201.png", "/app"), "/tmp/Day%201.png");
+  assert.equal(m.codexPath("docs/Day%201.md#L7", "/app"), "/app/docs/Day 1.md");
+  for (const raw of ["file://other/tmp/a.png", "javascript:a.png", "https://host/foo.pdf", "//other/foo.png", "file:///tmp/%07.png", "doc%00.md", "evil.sh"]) {
+    assert.equal(m.codexPath(raw, "/app"), null, raw);
+  }
+});
+
+test("Codex artifact clicks survive handoff without widening what a remote program can request", () => {
+  for (const [fileName, action] of [["Demo.HTML", "preview"], ["app.zip", "download"], ["Launch.command", "source"]]) {
+    const raw = ".codex-artifacts/demo/" + fileName;
+    const job = m.linkClick(click(file(raw)));
+    assert.equal(job.path, "/home/sandbox/app/" + raw);
+    assert.equal(m.artifactAction(job.path), action);
+    assert.equal(m.opensHere(job.path), false);
+    assert.equal(m.linkClick(click(file("out/" + fileName))), null);
+    assert.equal(m.linkClick(click(file(".codex-artifacts/../" + fileName))), null);
+    assert.equal(m.codexPath(".codex-artifacts/../" + fileName, "/app"), action === "download" ? "/app/" + fileName : null);
+    assert.equal(m.linkClick(click(file(raw), { terminal: "t1", machine: null })), null);
+    assert.equal(m.parseClicks(JSON.stringify([{ id: "c", at: 123, ...job }])).length, 1);
+  }
 });

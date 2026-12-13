@@ -191,14 +191,16 @@ export function menu(ui) {
     .bg(t.popover)
     .text_size(12.8)
     .on_key_down((e, cx) => ui.act.key(e, cx))
+    .when(Boolean(ui.heading), el => el.child(div().flex_none().px(9).py(7).font_semibold().text_color(t.foreground).truncate().child(ui.heading)))
     .children(
       list.map((it, i) =>
         v_flex()
+          .flex_none()
           .when(i > 0 && it.sep, (el) => el.child(div().mx(7).my(4).h(1).bg(t.border)))
           .child(
             h_flex()
               .id(`mi-${i}`)
-              .h(MENU_ROW)
+              .h(it.detail ? 45 : MENU_ROW)
               .px(8)
               .gap(9)
               .rounded(7)
@@ -209,7 +211,11 @@ export function menu(ui) {
               .hover((s) => s.bg(t.hover))
               .on_click((_e, cx) => ui.act.choose(i, cx))
               .child(svg(it.file ? icon(it.file) : chrome(it.icon)).size(14).flex_none().text_color(t.muted))
-              .child(div().flex_1().min_w(0).truncate().tooltip(it.tip ?? it.label).child(it.label))
+              .child(
+                v_flex().flex_1().min_w(0).tooltip(it.tip ?? it.label)
+                  .child(div().truncate().child(it.label))
+                  .when(Boolean(it.detail), el => el.child(div().truncate().text_size(11).text_color(t.muted).child(it.detail))),
+              )
               .child(div().flex_none().text_size(11).text_color(t.dim).child(it.hint ?? "")),
           ),
       ),

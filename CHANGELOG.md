@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **Codex links.** Shift+right-click a Codex pane and choose **Codex links…** to see
+  the paths behind file captions in the visible reply. The picker also opens from the
+  command palette. It can save ZIPs and DMGs to Downloads and show a linked folder as
+  a gallery. Inside `.codex-artifacts/`, you can also preview standalone HTML and read
+  a launcher as text. Programs cannot request these actions.
+
 - **Unused forwards stop.** A page's forward stops by itself once nothing has had a connection
   open through it for 5 minutes, with a toast saying so: close the tab, or the server on the other
   machine, and it goes. A dev server's page with live reload keeps it while the tab is open, and

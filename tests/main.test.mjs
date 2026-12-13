@@ -317,6 +317,9 @@ test("a file that could run something, or a web page, is left to its own machine
   const { cx } = await watcher();
   ask("studio/t12", "aaaa00000009", "/home/sandbox/evil.command");
   ask("studio/t12", "aaaa0000000a", "/home/sandbox/report.html");
+  ask("studio/t12", "aaaa0000000b", "/tmp/.codex-artifacts/a.html");
+  ask("studio/t12", "aaaa0000000c", "/tmp/.codex-artifacts/a.zip");
+  ask("studio/t12", "aaaa0000000d", "/tmp/.codex-artifacts/Launch.command");
   await cx.tick();
   assert.equal(world.hcs.some((a) => a[0] === "label" && a[2]?.startsWith(m.BID)), false, "not even a bid: herdr-open falls back there");
   assert.equal(world.execs.some(([cmd, args]) => cmd === "/usr/bin/open" || (cmd === "/bin/sh" && args[1].includes("base64"))), false);
@@ -1264,4 +1267,147 @@ test("many deleted screenshots do not hide an older file in the gallery", async 
   world.history = [saved, ...Array.from({ length: 2050 }, (_, i) => "/tmp/old-" + i + ".png")].join("\n");
   world.present = new Set([saved]);
   assert.deepEqual(await hostjs.terminalFiles("t4", "/", m.GALLERY_MAX, m.HISTORY_LINES), [saved]);
+});
+
+test("the Codex menu reads links only on request, and opens the choice on the clicked machine", async () => {
+  host({ wc: "33", b64: png(320, 480).toString("base64") });
+  world.screen = "Before and after · Mobile";
+  world.panes = [{ pane: "p1", terminal: "studio/t9", app: "codex" }];
+  world.terminals = [{ address: "studio/t9", cwd: "/app", labels: {}, foreground: { argv: ["codex"] } }];
+  const { w, cx } = await watcher();
+  await cx.tick();
+  world.focused = { terminal: "t5", shown: "studio/t9" };
+  w.command("codex");
+  const fromPalette = world.overlays.at(-1).props;
+  assert.equal(fromPalette.target.terminal, "studio/t9");
+  world.focused = null;
+  world.props = { tab: "pane", target: { pane: "p1", terminal: "studio/t9" }, overlay: "o1" };
+  const menu = new RemoteOpen();
+  menu.init({}, cx);
+  await cx.settle();
+  assert.equal(menu.items()[0].label, "Codex links…");
+  assert.equal(ran("/usr/bin/env").length, 0);
+  menu.choose(0, cx);
+  assert.deepEqual(world.overlays.at(-1).props, fromPalette);
+  world.props = { ...fromPalette, overlay: "o2" };
+  const base = world.exec;
+  world.exec = async (cmd, args, opts) => cmd !== "/usr/bin/env" ? base(cmd, args, opts) : {
+    code: 0, stdout: JSON.stringify([
+      ["Before and after", "compare.png"], ["Mobile", "file:///app/mobile%201.png"],
+      ["Demo", ".codex-artifacts/demo.html"], ["Launch", ".codex-artifacts/Launch.command"],
+      ["Download", ".codex-artifacts/test.zip"], ["Bad", "/bad/run.sh"],
+    ]),
+  };
+  const picker = new RemoteOpen();
+  picker.init({}, cx);
+  assert.match(text(picker.render()), /Finding visible/);
+  await cx.settle();
+  const [, args, opts] = ran("/usr/bin/env")[0];
+  assert.equal(opts.on, "studio");
+  assert.deepEqual(args.slice(-3), ["t9", "/app", ""]);
+  assert.match(text(picker.render()), /Codex links · studio/);
+  assert.match(text(byId(picker.render(), "mi-1")), /Mobile mobile 1.png PNG/);
+  assert.deepEqual(picker.items().map(it => it.hint), ["PNG", "PNG", "Preview HTML", "View source", "Save ZIP"]);
+  picker.menuKey({ key: "down" }, cx);
+  picker.menuKey({ key: "enter" }, cx);
+  assert.equal(world.closed.at(-1), "o2");
+  await cx.tick();
+  const view = world.overlays.at(-1).props;
+  assert.equal(view.machine, "studio");
+  assert.equal(view.path, "/app/mobile 1.png");
+  assert.equal(view.terminal, "studio/t9");
+});
+
+test("Codex previews are isolated, launchers are text and ZIPs only go to Downloads", async () => {
+  host({ wc: "3", b64: "YWJj" });
+  Object.assign(_state, { owner: null, beat: 0, inbox: [] });
+  const base = world.exec;
+  world.exec = async (cmd, args, opts) => cmd === "/bin/test" ? { code: 1 } : base(cmd, args, opts);
+  const open = name => handleLink(click({ kind: "file", raw: ".codex-artifacts/" + name, path: null }));
+  assert.equal(await open("Walkthrough.html"), "handled");
+  const frame = ran("/bin/sh").find(([, args]) => args[1].includes("<iframe"))[1];
+  assert.match(frame[1], /sandbox="allow-scripts" src="data:text\/html;charset=utf-8;base64,/);
+  assert.equal(disk.has(frame[3]), false, "raw copy discarded");
+  assert.deepEqual(ran("/usr/bin/open")[0][1], [frame[4]]);
+  assert.ok(ran("/usr/bin/xattr").some(([, args]) => args[3] === frame[4]));
+  assert.equal(await open("Launch.command"), "handled");
+  const source = ran("/usr/bin/open")[1][1];
+  assert.equal(source[0], "-e");
+  assert.match(source[1], /Launch\.command\.txt$/);
+  assert.equal(await open("demo.zip"), "handled");
+  assert.equal(ran("/bin/cp").at(-1)[1].at(-1), "/home/me/Downloads/demo.zip");
+  assert.equal(ran("/usr/bin/open").length, 2, "no automatic extraction");
+  assert.equal(world.notes.at(-1).title, "Saved to Downloads");
+  assert.equal(world.execs.some(([cmd]) => cmd.endsWith(".command")), false);
+});
+
+test("the Codex picker offers no action on ambiguous replies or an unavailable host", async () => {
+  host();
+  world.terminals = [{ address: "studio/t7", cwd: "/app" }];
+  world.props = { view: "codex", target: { terminal: "studio/t7" }, overlay: "o7" };
+  for (const [result, message] of [[{ code: 0, stdout: "null" }, /Several replies/], [{ code: 1 }, /Couldn't read Codex links/]]) {
+    world.exec = async () => result;
+    const cx = makeCx();
+    const picker = new RemoteOpen();
+    picker.init({}, cx);
+    await cx.settle();
+    assert.match(text(picker.render()), message);
+    assert.deepEqual(picker.items(), []);
+    picker.menuKey({ key: "enter" }, cx);
+    assert.deepEqual(world.overlays, []);
+    picker.menuKey({ key: "escape" }, cx);
+    assert.equal(world.closed.at(-1), "o7");
+  }
+});
+
+test("the Codex picker saves builds without launching them and opens a linked folder as its own gallery", async () => {
+  host({ wc: "33", b64: png(320, 480).toString("base64") });
+  Object.assign(_state, { owner: null, beat: 0, inbox: [] });
+  const address = "studio/t7";
+  world.terminals = [{ address, cwd: "/home" }];
+  world.props = { view: "codex", target: { terminal: address }, overlay: "o7" };
+  world.hc = async () => ({ code: 0, stdout: JSON.stringify({ foreground: { cwd: "/home/workspace" } }) });
+  const base = world.exec;
+  world.exec = async (cmd, args, opts) => {
+    if (cmd === "/bin/test") return { code: 1 };
+    if (cmd !== "/usr/bin/env") return base(cmd, args, opts);
+    if (args[4] === "/home/workspace/project/docs/images") {
+      return {code: 0, stdout: JSON.stringify(["activity.png", "map.png", "../bad.png", "run.sh"])};
+    }
+    return { code: 0, stdout: JSON.stringify([
+      ["Instalador universal para macOS 14+", "project/dist/Demo.dmg"],
+      ["Código fuente portable", "project/dist/Demo-source.zip"],
+      ["Galería de capturas", "file:///home/workspace/project/docs/images", true],
+      ["App", "file:///home/workspace/project/dist/Demo.app", true],
+    ]) };
+  };
+  const cx = makeCx();
+  const picker = new RemoteOpen();
+  picker.init({}, cx);
+  await cx.settle();
+  assert.deepEqual(ran("/usr/bin/env")[0][1].slice(-3), ["t7", "/home/workspace", ""]);
+  const items = picker.items();
+  assert.deepEqual(items.map(item => item.hint), ["Save DMG", "Save ZIP", "Gallery"]);
+  for (const item of items.slice(0, 2)) {
+    assert.equal(item.job.machine, "studio");
+    assert.equal(m.opensHere(item.job.path), false);
+    await hostjs.openTarget(item.job, cx);
+  }
+  assert.deepEqual(ran("/bin/cp").map(([, args]) => args.at(-1)), ["/home/me/Downloads/Demo.dmg", "/home/me/Downloads/Demo-source.zip"]);
+  assert.equal(ran("/usr/bin/open").length, 0);
+  assert.equal(ran("/usr/bin/xattr").length, 2);
+  picker.choose(2, cx);
+  world.props = { ...world.overlays.at(-1).props, overlay: "o8" };
+  assert.equal(world.props.directory, "/home/workspace/project/docs/images");
+  const g = new RemoteOpen();
+  g.init({}, cx);
+  await cx.settle();
+  assert.equal(ran("/usr/bin/env").at(-1)[2].on, "studio");
+  assert.deepEqual(g.tiles.map(t => t.name), ["activity.png", "map.png"]);
+  assert.ok(g.tiles.every(t => t.state === "ready"));
+  assert.ok(!world.hcs.some(args => args[0] === "read"));
+  g.openTile(1, cx);
+  await cx.settle();
+  assert.equal(world.overlays.at(-1).props.path, "/home/workspace/project/docs/images/map.png");
+  assert.equal(world.overlays.at(-1).props.directory, world.props.directory);
 });

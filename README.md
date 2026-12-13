@@ -33,6 +33,7 @@ a pretend machine on the same Mac, and every session in them is made up
 | A program opens a PDF or a text file: `pdf txt csv json log` | Copies it here and opens it in its Mac app |
 | You ⌘-click a `localhost` link or a sign-in link it printed | Forwards the port as above, then opens the page |
 | You ⌘-click the path of an image, markdown, PDF or text file it printed | Copies it here and shows it, as above |
+| Fullscreen Codex shows a blue caption in place of a file path | **Shift+right-click → Codex links…** lists the visible file links with their paths |
 | You right-click the terminal | The menu offers the last images and markdown files it printed, one click to view, and **All images…** for every one as tiles |
 
 ## Contents
@@ -123,9 +124,34 @@ herdr-open http://localhost:5173
 | `runs/w46/loss.png`, `~/shots/a.png`, `/tmp/chart.svg` | Copies the image here and shows it in the viewer |
 | `docs/plan.md`, `notes.md:12`, `README.md#L5` | Shows the markdown rendered; the line isn't used |
 | `report.pdf`, `out.csv`, `app.log:88` | Copies it here and opens it in its Mac app |
+| `.codex-artifacts/demo.html`, `.codex-artifacts/demo.zip`, `.codex-artifacts/Launch.command` | Previews the standalone page, saves the ZIP to Downloads, or shows the launcher as text |
 
 A relative path is looked up in the pane's current folder on that machine. Every other click stays
 Herdr's: any link or path in this Mac's own terminals, ordinary web links, other kinds of file.
+
+**Open a Codex link.** Fullscreen Codex can draw a blue caption like **Before and after**
+without sending its destination to the terminal. Codex handles a click on the caption itself.
+Leave the reply on screen and **Shift+right-click → Codex links…**, or choose **Codex links
+in this terminal** in the command palette (`remote-open:codex` for a key binding). Check the
+machine and path, then click a row or use ↑, ↓ and Enter. Esc closes the list.
+
+Images, Markdown, PDFs and text files open as above. **Save ZIP** and **Save DMG** save the
+file to Downloads from any project folder, without unpacking or mounting it. **Gallery**
+opens a linked folder's images and Markdown in Herdr. It skips hidden files, symbolic links
+and subfolders. Press R to refresh the folder.
+
+Inside `.codex-artifacts/`, **Preview HTML** opens a standalone page in a sandboxed browser
+frame. Scripts can run inside it. The preview doesn't copy neighboring files, so use a localhost
+server for a multi-file site. **View source** opens a text copy of a `.command` file in TextEdit.
+To run a demo, start it yourself on its machine and open its localhost URL.
+
+The picker needs Python 3, `hc` and saved Codex history on the machine running Codex. Only when
+you open the picker, it checks that terminal's screen against final replies in up to 12 recent
+interactive sessions in the same folder (the last 4 MiB of each). It uses the Codex SQLite
+index and session logs under `CODEX_HOME` or `~/.codex`. An explicit `codex resume <id>` narrows
+the search to that session. Only matching captions and paths come back. If different replies tie,
+scroll to show more of the reply and reopen the picker. Changes to Codex's history format can
+affect this lookup. A visible path still works with ⌘-click independently of the picker.
 
 **See an image.** A program that opens an image (`xdg-open chart.png`, Python's `webbrowser`, or
 `herdr-open chart.png`) shows it in the floating viewer. For one a program only printed, ⌘-click
@@ -271,8 +297,8 @@ its tile is made.
 - **On macOS, only programs that read `BROWSER`** reach herdr-open: Python's `webbrowser`, `gh`,
   `gcloud`, many Node CLIs. Programs that call `/usr/bin/open` directly still open on that Mac.
   `herdr-open` always works. On Linux, `xdg-open` is covered too.
-- Other file types (scripts, apps, archives, `.html` files) are never copied here: they stay with
-  that machine's own opener. For a web page, serve its folder there and open the localhost link.
+- Requests from programs leave scripts, apps, archives and HTML with the original machine.
+  Additional Codex actions require an explicit choice.
 - Ports below 1024, and localhost links without a port, aren't forwarded; they open this Mac's own.
   So do `0.0.0.0`, `127.0.0.2` and `*.localhost`.
 - A sign-in counts only when its redirect is in a parameter made for it (`redirect_uri`,
@@ -285,10 +311,11 @@ its tile is made.
 
 - **What a machine can make this Mac do.** Anything running as you on a connected machine can
   put a request on a terminal. The most it gets is a page in your browser, a forwarded port, and a
-  copied image, markdown, PDF or text file opened in its Mac app. Only `http`/`https` pages open. Nothing that
-  can run is copied (apps, scripts, `.command`, `.html`), and copies carry the quarantine flag.
-  A ⌘-click gets the same and no more, and only when you click: a program can print a link that
-  forwards a port, but can't click it.
+  copied image, markdown, PDF or text file. Only `http`/`https` URLs open automatically.
+  Copies carry the quarantine flag. A click on a Codex artifact can also save a ZIP or DMG, show
+  launcher source or preview HTML in a sandboxed frame with an opaque origin. No launcher
+  executes and no archive is extracted. Only preview pages you trust, as scripts can still
+  make network requests.
 - **Forwards** listen on `127.0.0.1` only, from port 1024 up. While one runs, that port on this Mac
   reaches the other machine: if a service of yours that uses the port is down, its clients would
   reach the other machine instead. That's why sign-in forwards end after 10 minutes, a page's
@@ -323,7 +350,8 @@ npm run check   # shellcheck, herdr-app check, then the tests
 
 | Path | What it is |
 | --- | --- |
-| `mods/remote-open/main.js` | The six copies (watcher, menu, image viewer, markdown viewer, gallery, forwards list) and the election |
+| `mods/remote-open/main.js` | The watcher, menu, Codex picker, viewers, gallery, forwards list and election |
+| `mods/remote-open/codex.js` | The on-demand file link lookup that runs on the Codex machine |
 | `mods/remote-open/link.js` | The ⌘-click handler: which clicks are ours, handed to the watcher |
 | `mods/remote-open/host.js` | Everything that touches this Mac: forwards, copies, the viewer's buttons |
 | `mods/remote-open/model.js` | Pure logic: requests, clicks, loopback detection, bids, image headers, paths |

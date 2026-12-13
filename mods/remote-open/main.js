@@ -8,10 +8,11 @@
 // floating viewer; any other file in its Mac app. A ⌘-click on a link or a path in another
 // machine's terminal asks the same of it, through link.js.
 //
-// One mod, six kinds of copy, told apart by their props:
+// The copies of the mod, told apart by their props:
 //   (none)            the floating block: watches for requests and ⌘-clicks, shows forwarded
 //                     ports (key command: gallery, for the focused terminal; "gallery:t7" for t7)
 //   { tab: "pane" }   the terminal right-click menu (layout root "terminal_menu")
+//   { view: "codex" } visible file links in a Codex reply
 //   { view: "image" } the image viewer window (key commands: close, fit)
 //   { view: "markdown" } the markdown viewer window (key command: close)
 //   { view: "gallery" } every image the terminal printed, as tiles (key command: close-gallery)
@@ -52,6 +53,7 @@ const roleOf = (p) => {
   if (p?.view === "image") return "viewer";
   if (p?.view === "markdown") return "markdown";
   if (p?.view === "gallery") return "gallery";
+  if (p?.view === "codex") return "codex";
   if (p?.view === "forwards") return "forwards";
   if (p?.tab === "pane") return "menu";
   if (p?.tab) return "other-menu";
@@ -67,6 +69,10 @@ function shortcut(name, args) {
 
 const fail = (title, e) => notify({ title, body: host.message(e), level: "error" });
 const cwdOf = (term) => term?.foreground?.cwd ?? term?.cwd ?? null;
+
+function showCodex(address, cwd) {
+  openOverlay({ mod: host.MOD, kind: "dialog", width: 500, height: 370, props: { view: "codex", target: { terminal: address }, cwd } });
+}
 
 export default class RemoteOpen extends View {
   init(_props, cx) {
@@ -91,6 +97,25 @@ export default class RemoteOpen extends View {
             }
           }
         });
+    } else if (this.role === "codex") {
+      this.at = 0;
+      this.links = [];
+      this.note = "Finding visible Codex links…";
+      const { address, cwd, term } = this.menuTarget();
+      this.heading = `Codex links · ${m.splitAddress(address).machine ?? "this Mac"}`;
+      if (checking()) return;
+      cx.spawn(async () => {
+        for (;;) if ((await nextCommand()) === "close-codex") closeOverlay(props()?.overlay);
+      });
+      cx.spawn(async (cx) => {
+        try {
+          this.links = await host.codexLinks(address, cwd, term);
+          this.note = this.links.length ? null : "No file links found. Scroll to the Codex reply and try again.";
+        } catch (e) {
+          this.note = host.message(e);
+        }
+        cx.notify();
+      });
     } else if (this.role === "menu") {
       this.at = 0;
       this.files = [];
@@ -156,17 +181,22 @@ export default class RemoteOpen extends View {
     });
   }
 
-  // "gallery" opens the gallery of the focused terminal (or the one shown in its place),
-  // "gallery:<address>" that terminal's. Other commands are the viewers'.
+  // The gallery and Codex picker use the focused terminal or the one shown in
+  // its place. An explicit address after the command picks another terminal.
   command(c) {
     const [name, address] = String(c).split(/:(.+)/);
-    if (name !== "gallery") return;
+    if (name !== "gallery" && name !== "codex") return;
     const f = focused();
     const target = address || f?.shown || f?.terminal;
     const term = target && terminals().find((t) => t.address === target);
     const pane = target && panes().find(p => p.terminal === target);
-    if (target && (term || pane || !address)) host.openGallery(target, cwdOf(term) ?? pane?.cwd ?? (!address ? f?.cwd : null));
-    else notify({ title: "No terminal for the gallery", body: address ? `There's no terminal ${address}.` : "Focus a terminal first.", level: "error", timeout: 4000 });
+    if (!target || (address && !term && !pane)) {
+      notify({ title: name === "codex" ? "No terminal for Codex links" : "No terminal for the gallery", body: address ? `There's no terminal ${address}.` : "Focus a terminal first.", level: "error", timeout: 4000 });
+      return;
+    }
+    const cwd = cwdOf(term) ?? pane?.cwd ?? (!address ? f?.cwd : null);
+    if (name === "codex") showCodex(target, cwd);
+    else host.openGallery(target, cwd);
   }
 
   tick(cx) {
@@ -298,7 +328,7 @@ export default class RemoteOpen extends View {
     const pane = tg.pane ? panes().find(p => p.pane === tg.pane) : null;
     const address = tg.terminal || pane?.terminal || null;
     const term = address ? terminals().find(t => t.address === address) ?? null : null;
-    const cwd = cwdOf(term) ?? (pane?.terminal === address ? pane.cwd : panes().find(p => p.terminal === address)?.cwd) ?? null;
+    const cwd = props()?.cwd ?? cwdOf(term) ?? (pane?.terminal === address ? pane.cwd : panes().find(p => p.terminal === address)?.cwd) ?? null;
     return { tg, term, address, cwd };
   }
 
@@ -308,13 +338,26 @@ export default class RemoteOpen extends View {
 
   items() {
     const { tg, term, address, cwd } = this.menuTarget();
-    const all = terminals();
-    const parent = term?.parent && all.find((t) => t.address === term.parent);
+    const { machine } = m.splitAddress(address ?? "");
+    if (this.role === "codex") {
+      return this.links.map(({ label, path, directory }) => {
+        const detail = cwd && path.startsWith(cwd + "/") ? path.slice(cwd.length + 1) : path;
+        if (directory) return { label, detail, tip: path, hint: "Gallery", file: "gallery", gallery: true, directory: path };
+        const action = m.codexAction(path);
+        const ext = path.split(".").pop().toUpperCase();
+        const hint = { preview: "Preview HTML", download: `Save ${ext}`, source: "View source" }[action] ?? ext;
+        const file = action === "download" ? "download" : m.isImage(path) ? "image" : m.isMarkdown(path) ? "markdown" : "external";
+        return { label, hint, file, detail, tip: path, job: { kind: "file", codex: true, machine, path, terminal: address, cwd }, busy: this.busy === path };
+      });
+    }
+    const parent = term?.parent && terminals().find((t) => t.address === term.parent);
     const toProgram = term?.labels?.["herdr.right-click"] === "program";
     // A terminal shown outside a tab (a layout block, a window) has no pane to split or close.
     const inTab = panes().some((pane) => pane.pane === tg.pane);
-    const { machine } = m.splitAddress(address ?? "");
     const files = this.files.map((path) => ({ label: `Open ${m.baseName(path)}`, tip: machine ? `${machine}: ${path}` : path, file: m.isMarkdown(path) ? "markdown" : "image", job: { kind: "file", machine, path, terminal: address, cwd }, busy: this.busy === path }));
+    if (term?.program?.key === "codex" || term?.report?.app === "codex" || panes().some(p => p.terminal === address && p.app === "codex")) {
+      files.unshift({ label: "Codex links…", file: "external", codex: true, tip: "Find visible file links in this project's recent Codex replies" });
+    }
     // Every image it printed, scrolled away ones too: the screen's count, as far as it knows yet.
     if (address) files.push({ label: "All images…", tip: "Every image and markdown file this terminal printed", file: "gallery", gallery: true, hint: this.count ? String(this.count) : "" });
     const pane = [
@@ -343,10 +386,13 @@ export default class RemoteOpen extends View {
     const it = this.items()[i];
     if (!it || this.busy) return;
     const overlay = props()?.overlay;
-    if (it.gallery) {
+    if (it.gallery || it.codex) {
       const { address, cwd } = this.menuTarget();
-      if (address) host.openGallery(address, cwd);
       closeOverlay(overlay);
+      if (address) {
+        if (it.codex) showCodex(address, cwd);
+        else host.openGallery(address, cwd, it.directory);
+      }
       return;
     }
     if (it.job) {
@@ -359,9 +405,8 @@ export default class RemoteOpen extends View {
       // No watcher in this layout: copy it from here, then close.
       this.busy = it.job.path;
       cx.notify();
-      cx.spawn(async () => {
-        const extra = it.job.terminal ? { terminal: it.job.terminal, cwd: it.job.cwd ?? null } : {};
-        await host.openFile(it.job.machine, it.job.path, extra).catch((e) => fail(`Couldn't open ${m.baseName(it.job.path)}`, e));
+      cx.spawn(async (cx) => {
+        await host.openTarget(it.job, cx).catch((e) => fail(`Couldn't open ${m.baseName(it.job.path)}`, e));
         closeOverlay(overlay);
       });
       return;
@@ -429,6 +474,11 @@ export default class RemoteOpen extends View {
         problem: (reason) => { if (!cancelled()) this.problem = reason; },
       };
       try {
+        if (p.directory) {
+          const paths = await host.directoryFiles(p.terminal, p.directory, scan);
+          if (!cancelled()) this.place(paths.reverse(), gen, cx);
+          return;
+        }
         const screen = await host.terminalFiles(p.terminal, cwd, m.GALLERY_MAX, 0, sleep, scan);
         if (cancelled()) return;
         this.phase = "history";
@@ -437,7 +487,7 @@ export default class RemoteOpen extends View {
         if (cancelled()) return;
         this.place(all, gen, cx);
       } catch {
-        scan.problem("Scan interrupted");
+        scan.problem(p.directory ? "Folder unavailable" : "Scan interrupted");
       } finally {
         if (!cancelled()) {
           if (this.problem && !this.tiles.length && previous.length) {
@@ -521,6 +571,7 @@ export default class RemoteOpen extends View {
     const images = this.tiles.filter((x) => x.kind === "image").map((x) => x.path);
     const extra = {
       ...(p.terminal ? { terminal: p.terminal, cwd } : {}),
+      ...(p.directory ? { directory: p.directory } : {}),
       ...(t.kind === "image" ? { set: { paths: images, at: images.indexOf(t.path) } } : {}),
     };
     const gen = this.gen;
@@ -552,7 +603,7 @@ export default class RemoteOpen extends View {
     const p = props() ?? {};
     const term = terminals().find((t) => t.address === p.terminal);
     const { machine } = m.splitAddress(p.terminal ?? "");
-    const from = [term?.title || term?.name || p.terminal, machine].filter(Boolean).join(" · ");
+    const from = [p.directory ? m.baseName(p.directory) : term?.title || term?.name || p.terminal, machine].filter(Boolean).join(" · ");
     const count = m.galleryCount(this.tiles);
     const failed = this.tiles.filter(t => t.state === "failed").length;
     const pending = this.tiles.filter(t => t.state === "wait").length;
@@ -564,13 +615,13 @@ export default class RemoteOpen extends View {
           : `${from} · ${count || (this.problem ? "incomplete" : "none")}${pending ? ` · ${pending} previews left` : ""}`;
     return {
       tiles: this.tiles.map((t) => ({ ...t, busy: this.busy === t.path })),
-      from: p.terminal ?? "",
+      from: p.directory ?? p.terminal ?? "",
       status,
       problem: this.openError || this.problem || (failed
         ? `${failed} preview${failed === 1 ? "" : "s"} unavailable · Click a file to open it or press R to retry` : null),
       empty: this.phase !== "done" ? "" : this.problem
-        ? "Couldn’t finish reading this terminal. Check the connection and press R to retry."
-        : "This terminal hasn't printed the path of an image or markdown file that's still there.",
+        ? "Check the connection and press R to retry."
+        : p.directory ? "No images or Markdown files in this folder." : "This terminal hasn't printed the path of an image or markdown file that's still there.",
       handle: this.handle,
       barHeight: host.BAR,
       act: {
@@ -639,7 +690,7 @@ export default class RemoteOpen extends View {
         this.stepping = true;
         cx.spawn(async (cx) => {
           try {
-            const extra = { ...(p.terminal ? { terminal: p.terminal, cwd: p.cwd ?? null } : {}), set: { ...set, at } };
+            const extra = { ...(p.terminal ? { terminal: p.terminal, cwd: p.cwd ?? null } : {}), ...(p.directory ? { directory: p.directory } : {}), set: { ...set, at } };
             await host.openFile(p.machine ?? null, set.paths[at], extra);
           } catch (e) {
             this.flash(host.message(e), cx);
@@ -651,7 +702,7 @@ export default class RemoteOpen extends View {
       gallery: () => {
         if (!p.terminal) return;
         const cwd = cwdOf(terminals().find((t) => t.address === p.terminal)) ?? p.cwd ?? null;
-        host.openGallery(p.terminal, cwd);
+        host.openGallery(p.terminal, cwd, p.directory);
       },
       // Web links go to the browser; anything else (a relative link, an anchor) stays put.
       link: (url, cx) => /^https?:\/\//i.test(url ?? "") && cx.open_url(url),
@@ -674,7 +725,7 @@ export default class RemoteOpen extends View {
     if (this.role === "viewer") return views.viewer({ props: props() ?? {}, fit: this.fit, body: this.body, note: this.note, handle: this.handle, barHeight: host.BAR, act: this.viewerActs() });
     if (this.role === "markdown") return views.markdownViewer({ props: props() ?? {}, note: this.note, handle: this.handle, barHeight: host.BAR, act: this.viewerActs() });
     if (this.role === "gallery") return views.gallery(this.galleryUi());
-    if (this.role === "menu") return views.menu({ items: this.items(), at: this.at, handle: this.handle, act: { choose: (i, cx) => this.choose(i, cx), key: (e, cx) => this.menuKey(e, cx) } });
+    if (this.role === "menu" || this.role === "codex") return views.menu({ items: this.items(), heading: this.heading, note: this.note, at: this.at, handle: this.handle, act: { choose: (i, cx) => this.choose(i, cx), key: (e, cx) => this.menuKey(e, cx) } });
     if (this.role === "forwards")
       return views.forwardsList({
         forwards: host.forwards().map((r) => ({ ...r, ...host.usage(r) })),

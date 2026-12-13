@@ -122,16 +122,15 @@ answered, for as long as their label stays.
 - Other schemes are left alone.
 
 **⌘-clicks.**
-- `mod.json` has two `link_handlers` rules (Rust regex, searched): `url`,
-  `(?i)^https?://.*(localhost|127\.0\.0\.1|::1|%3A%3A1)`, which lets through every link that
-  could be a localhost page or carry a localhost redirect, encoded or not; and `file`,
-  `(?i)\.(png|jpe?g|gif|webp|bmp|svg|md|markdown|pdf|txt|csv|json|log)$`, the types remote-open
-  opens. A layout's root `"link_handlers": ["remote-open", …]` turns it on.
+- The two `mod.json` rules use Rust regex search. First match file paths with a supported
+  extension, including HTML, ZIP and `.command` inside `.codex-artifacts/`. The URL rule covers
+  localhost and sign-in candidates, plus `file://` URIs. The layout's root
+  `"link_handlers": ["remote-open", …]` turns them on.
 - `link.js` exports `handleLink({link, source})` and returns `"pass"` unless `model.linkTarget`
   says the click is ours: `source.machine` is set (else the machine part of `source.terminal`), and
   - a `url` link passes `loopbackTarget` (the same test as a request: a localhost page with a
     port of 1024 or more, or a sign-in with such a redirect); or
-  - a `file` link names a type remote-open opens. Herdr gives `link.path` null for another
+  - a file path or `file://` URI names a type remote-open opens on click. Herdr gives `link.path` null for another
     machine's files, so the path is `link.raw`: a trailing `:12`, `:12:3`, `:5-12`, `#L5` or
     `#L5-L12` is taken off when the name doesn't end in a known type with it, `file://` is
     decoded, a relative path is joined to `source.cwd` (none: pass), and `~/…` is kept for its
@@ -254,9 +253,24 @@ answered, for as long as their label stays.
 - **refresh** starts again from nothing; a read still running from before is ignored. Esc, and
   the key command `close-gallery`, close it. Closing drops the pictures still being made.
 
-**Palette.** `mod.json`'s `palette` adds two entries in the group "Remote open": **Forwarded
-ports** (`mod.open {name: "remote-open"}`: the forwards list as a dialog) and **Images in this
-terminal** (`remote-open.gallery`, the watcher's key command).
+**Codex links.** The Codex pane menu and the `codex` command open a dialog for the target
+terminal. Fullscreen Codex draws some captions without an OSC 8 destination. Only on request,
+run the fixed Python reader in `codex.js` on that machine with the terminal ID, cwd and any
+explicit resume ID. Match captions and file citations on the `hc read` screen to final replies
+in the last 4 MiB of each of up to 12 recent interactive Codex logs in the same folder.
+Read the Codex SQLite index in read-only mode. Return just visible file labels and paths from
+the best match. Different results with equal numbers of matching captions are ambiguous.
+Show the source machine, captions, paths and actions. Use the same watcher handoff as the
+terminal menu. The picker saves ZIP and DMG files from any folder without opening them. A
+linked folder opens the gallery on that folder's images and Markdown. List direct, non-hidden
+regular files on demand, skipping symlinks. Refresh rereads the same folder.
+An explicit choice or path click in `.codex-artifacts/` can also preview a
+standalone HTML file (base64 data URL in an iframe with only `allow-scripts`), save a ZIP
+without unpacking it, or show a `.command` copy as `.txt` with `open -e`. Keep these actions
+out of `opensHere`, which governs automatic requests.
+
+**Palette.** The "Remote open" group contains **Forwarded ports** (`mod.open`), **Images in this
+terminal** (`remote-open.gallery`) and **Codex links in this terminal** (`remote-open.codex`).
 
 **Forwards list.** Each time it opens it runs the watcher's check (records, `ssh -O check`,
 netstat), so one that died isn't listed and each page's says whether it's in use. It draws again
@@ -276,11 +290,12 @@ every 10 s.
   - `{view:"image"}`: the viewer;
   - `{view:"markdown"}`: the markdown viewer;
   - `{view:"gallery"}`: the gallery;
+  - `{view:"codex"}`: the Codex link picker;
   - `{view:"forwards"}`, or any copy with an `overlay` and no `tab` (`mod.open`): the forwards
     list;
   - `{tab:"pane"}`: the terminal menu;
   - any other `tab`: closes itself;
-  - none: the watcher, which also takes the key command `gallery`.
+  - none: the watcher, which also takes the key commands `gallery` and `codex`.
 - **Files:** `model.js` (pure: request parsing, loopback and sign-in detection, bids, base64,
   image headers, path finding, cache names, which clicks are ours), `host.js` (`exec`, `hc`,
   `fs/promises`, `net`, `localStorage`), `views.js`, `main.js`, `link.js` (the ⌘-click handler).

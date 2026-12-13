@@ -707,11 +707,54 @@ export const baseName = (path) => path.split("/").filter(Boolean).pop() ?? path;
 // ":5-12", "#L5", "#L5-L12".
 const COORDS = /(?::\d+(?::\d+)?(?:-\d+(?::\d+)?)?|#L\d+(?:-L?\d+)?)$/;
 
-function cleanClickedFile(link) {
-  let text = typeof link.path === "string" && link.path ? link.path : link.raw;
+// Only an explicit choice can take these actions. In particular opensHere()
+// stays narrower for requests that programs can send without a click.
+export function artifactAction(path) {
+  if (!/(?:^|\/)\.codex-artifacts\//.test(path)) return null;
+  if (/\.html?$/i.test(path)) return "preview";
+  if (/\.zip$/i.test(path)) return "download";
+  if (/\.command$/i.test(path)) return "source";
+  return null;
+}
+
+const clickable = (path) => opensHere(path) || Boolean(artifactAction(path));
+
+// A build linked by Codex can live in the project's dist/ or release/ folder.
+// Save the archive, never open it. This is only for a choice in the picker.
+export const codexAction = (path) => /\.(zip|dmg)$/i.test(path) ? "download" : artifactAction(path);
+
+function fileText(text) {
   if (typeof text !== "string" || !text || text.length > 4096 || hasControl(text)) return null;
-  if (!opensHere(text)) text = text.replace(COORDS, "");
-  return opensHere(text) ? text : null;
+  if (/^file:\/\//i.test(text)) text = classify(text, null)?.path;
+  if (!text || /^[a-z][a-z0-9+.-]*:/i.test(text)) return null;
+  return text;
+}
+
+function cleanClickedFile(link) {
+  let text = fileText(link.kind === "url" ? link.url : link.path || link.raw);
+  if (!text) return null;
+  if (!clickable(text)) text = text.replace(COORDS, "");
+  return clickable(text) ? text : null;
+}
+
+// A Markdown destination from the Codex picker, including a percent-encoded
+// ordinary path. A file URI is decoded exactly once by classify().
+export function codexPath(raw, cwd, directory = false) {
+  if (typeof raw !== "string" || !raw || raw.startsWith("//")) return null;
+  if (!/^file:\/\//i.test(raw)) {
+    try {
+      raw = decodeURIComponent(raw);
+    } catch {
+      return null;
+    }
+  }
+  let text = fileText(raw);
+  if (!text || text.startsWith("//")) return null;
+  if (!directory) text = text.replace(COORDS, "");
+  const path = text.startsWith("~/") ? text : classify(text, cwd)?.path;
+  if (!path || path === "/") return null;
+  if (directory) return /\.app\/?$/i.test(path) ? null : path;
+  return opensHere(path) || codexAction(path) ? path : null;
 }
 
 // What a ⌘-click asks of remote-open, or null for a click that stays Herdr's. Ours are the ones
@@ -724,17 +767,17 @@ export function linkTarget(click) {
   const src = click?.source;
   const machine = (typeof src?.machine === "string" && src.machine) || splitAddress(src?.terminal ?? "").machine;
   if (!link || !machine || hasControl(machine)) return null;
-  if (link.kind === "url") {
+  if (link.kind === "url" && !/^file:\/\//i.test(link.url)) {
     const page = typeof link.url === "string" && !hasControl(link.url) ? classify(link.url, null) : null;
     return page?.kind === "web" && loopbackTarget(page.url) ? { kind: "web", machine, url: page.url } : null;
   }
-  if (link.kind !== "file") return null;
+  if (link.kind !== "file" && link.kind !== "url") return null;
   const text = cleanClickedFile(link);
   if (!text) return null;
   if (text.startsWith("~/")) return { kind: "file", machine, path: text };
   const cwd = typeof src.cwd === "string" && src.cwd.startsWith("/") && !hasControl(src.cwd) ? src.cwd : null;
   const file = classify(text, cwd);
-  return file?.kind === "file" ? { kind: "file", machine, path: file.path } : null;
+  return file?.kind === "file" && clickable(file.path) ? { kind: "file", machine, path: file.path } : null;
 }
 
 // Enriches a ⌘-click target with its source terminal (for the viewer's gallery button) and
@@ -748,14 +791,14 @@ export function linkClick(click) {
   if (base) {
     if (base.kind !== "file") return base;
     const text = cleanClickedFile(click.link);
-    const isRel = Boolean(text && !text.startsWith("/") && !text.startsWith("~/") && !/^file:\/\//i.test(text));
+    const isRel = Boolean(text && opensHere(text) && !text.startsWith("/") && !text.startsWith("~/"));
     return { ...base, ...(terminal ? { terminal } : {}), ...(cwd ? { cwd } : {}), ...(isRel ? { raw: text } : {}) };
   }
   const link = click?.link;
   const machine = (typeof src?.machine === "string" && src.machine) || splitAddress(terminal ?? "").machine;
   if (link?.kind !== "file" || !machine || hasControl(machine) || !terminal) return null;
   const text = cleanClickedFile(link);
-  if (!text || text.startsWith("/") || text.startsWith("~/") || /^file:\/\//i.test(text)) return null;
+  if (!text || !opensHere(text) || text.startsWith("/") || text.startsWith("~/")) return null;
   return { kind: "file", machine, path: null, raw: text, terminal };
 }
 
@@ -774,7 +817,7 @@ export function parseClicks(text) {
     return [];
   }
   if (!Array.isArray(list)) return [];
-  const validPath = (p) => typeof p === "string" && /^(~\/|\/)/.test(p) && !hasControl(p) && opensHere(p);
+  const validPath = (p) => typeof p === "string" && /^(~\/|\/)/.test(p) && !hasControl(p) && clickable(p);
   const validRaw = (r) => typeof r === "string" && r.length > 0 && r.length <= 4096 && !/^(~\/|\/)/.test(r) && !hasControl(r) && opensHere(r);
   const validOptStr = (s) => s === undefined || (typeof s === "string" && s.length > 0 && !hasControl(s));
   return list.filter((j) => {
