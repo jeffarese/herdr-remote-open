@@ -348,29 +348,29 @@ test("relative paths under directory headers and wrapped paths are found", () =>
   const text = [
     "Renders",
     "",
-    "- Isengard: /home/jeffarese/workspace/3dprinting/out/macbook-clamshell-stack/renders/",
+    "- Studio: /home/demo/workspace/3dprinting/out/sample-enclosure/renders/",
     "  - single_14/hero.png",
     "  - single_14/ports.png",
     "  - v10_detail/latch_closeup.png",
-    "- Mac: the same files under ~/3D Prints/macbook-clamshell-stack/renders/ (for example ~/3D",
-    "  Prints/macbook-clamshell-stack/renders/v10_detail/latch_closeup.png).",
+    "- Mac: the same files under ~/3D Prints/sample-enclosure/renders/ (for example ~/3D",
+    "  Prints/sample-enclosure/renders/v10_detail/latch_closeup.png).",
     "",
     "I regenerated listing.md.",
     "See https://example.com/docs/ for details.",
   ].join("\n");
   const found = m.filePaths(text, 64);
-  assert.ok(found.includes("/home/jeffarese/workspace/3dprinting/out/macbook-clamshell-stack/renders/single_14/hero.png"));
-  assert.ok(found.includes("/home/jeffarese/workspace/3dprinting/out/macbook-clamshell-stack/renders/single_14/ports.png"));
-  assert.ok(found.includes("/home/jeffarese/workspace/3dprinting/out/macbook-clamshell-stack/renders/v10_detail/latch_closeup.png"));
-  assert.ok(found.includes("~/3D Prints/macbook-clamshell-stack/renders/v10_detail/latch_closeup.png"));
-  assert.ok(found.includes("/home/jeffarese/workspace/3dprinting/out/macbook-clamshell-stack/listing.md"));
+  assert.ok(found.includes("/home/demo/workspace/3dprinting/out/sample-enclosure/renders/single_14/hero.png"));
+  assert.ok(found.includes("/home/demo/workspace/3dprinting/out/sample-enclosure/renders/single_14/ports.png"));
+  assert.ok(found.includes("/home/demo/workspace/3dprinting/out/sample-enclosure/renders/v10_detail/latch_closeup.png"));
+  assert.ok(found.includes("~/3D Prints/sample-enclosure/renders/v10_detail/latch_closeup.png"));
+  assert.ok(found.includes("/home/demo/workspace/3dprinting/out/sample-enclosure/listing.md"));
   assert.ok(!found.some((p) => p.includes("https://")));
 
   assert.deepEqual(m.contextualCandidates(text, "single_14/hero.png"), [
-    "/home/jeffarese/workspace/3dprinting/out/macbook-clamshell-stack/renders/single_14/hero.png",
+    "/home/demo/workspace/3dprinting/out/sample-enclosure/renders/single_14/hero.png",
   ]);
   assert.deepEqual(m.contextualCandidates(text, "v10_detail/latch_closeup.png"), [
-    "/home/jeffarese/workspace/3dprinting/out/macbook-clamshell-stack/renders/v10_detail/latch_closeup.png",
+    "/home/demo/workspace/3dprinting/out/sample-enclosure/renders/v10_detail/latch_closeup.png",
   ]);
 
   // ls -R style "/dir:" headers work too.

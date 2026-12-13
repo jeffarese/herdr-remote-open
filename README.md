@@ -11,7 +11,7 @@ panes and the same happens.
 
 ![The Remote open viewer floating in the middle of a Herdr window, titled loss.png, studio, 920×540, with a chart of the ranking model's training and validation loss over the first 12 of 20 epochs, made on studio; the rest of the window is dimmed. Behind it, studio's Claude Code agent "Train the ranking model" (Fable 5.2, max effort), under a pane header with its model, context and limits. Left, the Sessions sidebar: this computer's agents and shells by state, then studio's two agents, and attic unavailable. Right, pull requests by check state, the system stats, and the servers running. Bottom right, two toasts: "Fix the flaky checkout test" finished in 4m 12s, and "Rotate the API signing keys" needs permission. In the status bar, the VPN switch connected to Acme EU. The machines, sessions and pull requests are made up.](preview.png)
 
-*Around it: the [Sessions sidebar](https://github.com/jeffarese/herdr-agents-sidebar) on the left, the pane header with the agent's model and limits, [pull requests](https://github.com/jeffarese/herdr-prs), [stats](https://github.com/jeffarese/herdr-stats-mod) and Running on the right, a VPN switch in the status bar, and two [agent toasts](https://github.com/jeffarese/herdr-toast) in the corner. Every session in it is made up.*
+*Around it: the sessions sidebar on the left, the pane header with the agent's model and limits, [pull requests](https://github.com/jeffarese/herdr-prs), [stats](https://github.com/jeffarese/herdr-stats-mod) and Running on the right, a VPN switch in the status bar, and two [agent toasts](https://github.com/jeffarese/herdr-toast) in the corner. Every session in it is made up.*
 
 **Which machine is which.** One Herdr window shows terminals from several machines: this Mac's,
 and those of the machines you added (in the pictures, `studio`, a Mac Studio on the LAN). A
@@ -339,7 +339,6 @@ writes into `~/.config/herdr-app`, and skips where there is none.
 
 The pictures above are one Herdr window with these mods running together:
 
-- [Sessions sidebar](https://github.com/jeffarese/herdr-agents-sidebar): every agent and shell on all your machines in one sidebar, with sub-agents and background work.
 - [Pull requests](https://github.com/jeffarese/herdr-prs): your pull requests and the state of their checks, in a sidebar.
 - [Stats](https://github.com/jeffarese/herdr-stats-mod): CPU, memory, GPU, network and temperatures beside your terminals, and which agent is using them.
 - [Quick switcher](https://github.com/jeffarese/herdr-bar-mod): ⌘K to any agent, tab, pane or space on every machine.
