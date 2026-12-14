@@ -621,6 +621,36 @@ test("the gallery key command opens the focused terminal's gallery, or the one i
 // ---------------------------------------------------------------------------
 // ⌘-clicks (link.js)
 
+test("idle click checks never mutate storage and a real click is consumed exactly once", (t) => {
+  const saved = globalThis.localStorage;
+  t.after(() => { globalThis.localStorage = saved; });
+  let value;
+  let writes = 0;
+  let reads = 0;
+  globalThis.localStorage = {
+    length: 0,
+    getItem(key) { assert.equal(key, m.CLICKS); reads++; return value; },
+    setItem(key, text) { assert.equal(key, m.CLICKS); writes++; value = text; this.length = 1; },
+    removeItem(key) { assert.equal(key, m.CLICKS); writes++; value = null; this.length = 0; },
+  };
+  assert.deepEqual(hostjs.takeClicks(), []);
+  assert.equal(reads, 0);
+  // Some hosts don't expose length and differ on how they report a missing key.
+  delete globalThis.localStorage.length;
+  for (const empty of [null, undefined, ""]) {
+    value = empty;
+    for (let i = 0; i < 10; i++) assert.deepEqual(hostjs.takeClicks(), []);
+  }
+  assert.equal(writes, 0);
+  const id = hostjs.queueClick({ kind: "web", machine: "studio", url: "http://localhost:5183/app" });
+  assert.ok(id);
+  reads = 0;
+  assert.deepEqual(hostjs.takeClicks().map(job => job.id), [id]);
+  assert.equal(reads, 1);
+  assert.deepEqual(hostjs.takeClicks(), []);
+  assert.equal(writes, 2);
+});
+
 const click = (link, source = {}) => ({ link, source: { terminal: "studio/t6", machine: "studio", cwd: "/home/sandbox/app", pane: "p1", tab: "tb1", space: "sp1", ...source } });
 const page = (u) => ({ kind: "url", raw: u, url: u });
 const sshStart = (bind) => world.execs.find(([cmd, args]) => cmd === "/bin/sh" && args[1].includes("/usr/bin/ssh") && args.includes(bind));

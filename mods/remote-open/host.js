@@ -650,8 +650,11 @@ export function takeClicks() {
   const st = store();
   if (!st) return [];
   try {
-    if (st.getItem(m.CLICKS) === null) return [];
-    const list = waiting(st);
+    // Removing even an absent key can rewrite the host's whole storage file.
+    if (st.length === 0) return [];
+    const raw = st.getItem(m.CLICKS);
+    if (!raw) return [];
+    const list = m.parseClicks(raw);
     st.removeItem(m.CLICKS);
     return list;
   } catch {
