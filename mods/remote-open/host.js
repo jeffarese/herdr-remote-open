@@ -304,7 +304,7 @@ async function forward({ machine, target, port, host, auth }, sleep) {
     await stopForward(cur);
     for (let i = 0; i < 6 && (await listening(port)); i++) await sleep(250); // ssh lets go of it
   }
-  if (await listening(port)) return { error: `Port ${port} is already in use on this Mac, so the link would reach that instead.` };
+  if (await listening(port)) return { issue: "busy", error: `Port ${port} is already in use on this Mac, so the link would reach that instead.` };
 
   await fs.mkdir(sockDir(), { recursive: true });
   const sock = `${sockDir()}/${port}.sock`;
@@ -481,12 +481,12 @@ export async function openWeb(machine, url, cx) {
   if (!target) {
     notify({ title: "Couldn't forward the link", body: `${machine} has no ssh address in Herdr, so port ${lb.port} can't come to this Mac. Opened it anyway.`, level: "error" });
     await cx.open_url(url);
-    return;
+    return "route";
   }
   const r = await ensureForward({ machine, target, port: lb.port, host: lb.host, auth: lb.auth }, (ms) => cx.sleep(ms));
   if (r.error) {
     notify({ title: "Couldn't open the link", body: r.error, level: "error" });
-    return;
+    return r.issue ?? "forward";
   }
   await cx.open_url(url);
   notify(

@@ -344,8 +344,24 @@ const left = (r, now) => {
   return `unused, stops in ${Math.max(1, Math.ceil((IDLE_MS - (r.idleMs ?? 0)) / 60_000))} min`;
 };
 
+export function issue(text, dismiss, handle) {
+  const t = theme();
+  return stop(h_flex().id("ro-issue").px(10).py(5).gap(8).rounded(8).items_center()
+    .bg(t.surface).border(1).border_color(t.border).text_size(12).text_color(t.foreground)
+    .when(Boolean(handle), el => el.track_focus(handle).on_key_down((e, cx) => {
+      if (e.key === "escape") dismiss(cx);
+    })))
+    .child(div().max_w(390).child(text))
+    .child(button(t, "ro-dismiss-issue", "x", "Dismiss message", dismiss));
+}
+
 export function chip(ui) {
   const list = ui.forwards;
+  if (ui.issue) {
+    const notice = issue(ui.issue, ui.act.dismiss);
+    if (!list.length) return notice;
+    return v_flex().items_center().gap(4).child(notice).child(chip({ ...ui, issue: null }));
+  }
   if (!list.length) return div().id("ro-idle");
   const t = theme();
   const label = list.length === 1 ? `:${list[0].port} ${list[0].machine}` : `${list.length} forwards`;

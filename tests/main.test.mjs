@@ -195,11 +195,15 @@ test("a port already taken on this Mac stops the page from opening", async () =>
   world.terminals = [{ address: "studio/t7", labels: {} }];
   listeners.add("127.0.0.1:5173");
   try {
-    const { cx } = await watcher();
+    const { w, cx } = await watcher();
     ask("studio/t7", "aaaa00000004", "http://localhost:5173/");
     await cx.tick();
     assert.deepEqual(cx.opened, []);
     assert.match(world.notes.at(-1).body, /5173 is already in use/);
+    assert.match(text(byId(w.render(), "ro-issue")), /Local port in use/);
+    w.issueUntil = Date.now() - 1;
+    await cx.tick();
+    assert.equal(byId(w.render(), "ro-issue"), null);
   } finally {
     listeners.delete("127.0.0.1:5173");
   }
@@ -739,7 +743,7 @@ test("a clicked path that isn't a file there says so, and the click is still our
   host({ wc: "" });
   world.window = { platform: "macos", active: true };
   world.terminals = [{ address: "studio/t6", labels: {} }];
-  const { cx } = await watcher();
+  const { w, cx } = await watcher();
   whileItSleeps(() => cx.tick());
   const shown = world.overlays.length;
   assert.equal(await handleLink(click({ kind: "file", raw: "runs/w46/gone.png", path: null })), "handled");
@@ -747,12 +751,58 @@ test("a clicked path that isn't a file there says so, and the click is still our
   assert.equal(world.overlays.length, shown);
   assert.equal(world.notes.at(-1).title, "Couldn't open gone.png");
   assert.match(world.notes.at(-1).body, /isn't a file on studio/);
+  const feedback = byId(w.render(), "ro-issue");
+  assert.match(text(feedback), /File unavailable/);
+  assert.doesNotMatch(text(feedback), /gone\.png|studio/);
+  byId(feedback, "ro-dismiss-issue").handlers.on_click({}, cx);
+  assert.equal(byId(w.render(), "ro-issue"), null);
 
   // The same without a watcher: link.js says it.
   Object.assign(_state, { owner: null, beat: 0, inbox: [] });
   host({ wc: "" });
   assert.equal(await handleLink(click({ kind: "file", raw: "runs/w46/gone.png", path: null })), "handled");
   assert.equal(world.notes.at(-1).title, "Couldn't open gone.png");
+  assert.deepEqual(world.overlays.at(-1).props, { view: "issue", issue: "missing" });
+  assert.equal(localStorage.getItem(m.CLICKS), null);
+});
+
+test("the issue view closes on Escape or timeout and never renders arbitrary props", () => {
+  host();
+  world.props = { view: "issue", issue: "private details", overlay: "error-1" };
+  const cx = makeCx();
+  let expire;
+  cx.timer.after = (_, task) => { expire = task; };
+  const popup = new RemoteOpen();
+  popup.init({}, cx);
+  const notice = popup.render();
+  assert.doesNotMatch(text(notice), /private details/);
+  notice.handlers.on_key_down({ key: "escape" }, cx);
+  assert.deepEqual(world.closed, ["error-1"]);
+  world.props = { overlay: "unrelated" };
+  expire();
+  assert.equal(world.closed.at(-1), "error-1");
+});
+
+test("a menu without a watcher stays open and can retry a failed file", async () => {
+  host({ wc: "" });
+  Object.assign(_state, { owner: null, beat: 0, inbox: [] });
+  world.props = { tab: "pane", target: { terminal: "studio/t6" }, overlay: "m1" };
+  world.terminals = [{ address: "studio/t6", cwd: "/home/demo", labels: {} }];
+  const cx = makeCx();
+  const menu = new RemoteOpen();
+  menu.init({}, cx);
+  await cx.settle();
+  menu.files = ["/tmp/gone.png"];
+  menu.choose(0, cx);
+  await cx.settle();
+  assert.equal(menu.busy, null);
+  assert.match(text(menu.render()), /File unavailable/);
+  assert.deepEqual(world.closed, []);
+  host({ wc: "33", b64: png(240, 180).toString("base64") });
+  menu.choose(0, cx);
+  await cx.settle();
+  assert.deepEqual(world.closed, ["m1"]);
+  assert.equal(world.overlays.at(-1).props.view, "image");
 });
 
 test("the mouse's side buttons step through the gallery's images, over the gallery or the viewer", async () => {

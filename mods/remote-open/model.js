@@ -21,6 +21,21 @@ export const TAKE_WITHIN = 1800;
 // Any remote-open label still there after this was left behind (a killed herdr-open).
 export const STALE_MS = 120_000;
 
+// Only these public messages cross into the error UI. Targets can include private
+// filenames, sign-in query strings and SSH output, none of which belong in props.
+const ISSUES = new Map([
+  ["missing", "File unavailable. Check the path and try again."],
+  ["file", "Couldn’t open the file. Check the connection and try again."],
+  ["web", "Couldn’t open the link. Try opening it again."],
+  ["busy", "Local port in use. Stop the conflicting service or choose another port."],
+  ["route", "No SSH address. Opened without port forwarding."],
+  ["forward", "Forwarding failed. Check the remote connection."],
+  ["terminal", "No terminal selected. Focus a terminal and try again."],
+]);
+export const issueText = (code) => ISSUES.get(code) ?? "Couldn’t open this item. Try again.";
+export const issueCode = (target, error) => target.kind === "web" ? "web"
+  : error?.code === "ENOENT" || error?.message?.includes("isn't a file") ? "missing" : "file";
+
 // The biggest file copied through `exec … base64` (its output is capped at 8 MiB, and base64
 // adds a third plus line breaks); bigger ones go over scp, up to MAX_FILE.
 export const INLINE_MAX = 5 * 1024 * 1024;

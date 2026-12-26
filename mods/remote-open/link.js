@@ -10,13 +10,16 @@
 // shares between the two. In a layout without a watcher nobody takes it: after CLICK_WAIT this
 // does it itself, with `open` and `sleep` run as programs.
 
-import { exec, notify } from "herdr";
+import { exec, notify, openOverlay } from "herdr";
 import * as m from "./model.js";
 import * as host from "./host.js";
 
 const STEP = 200;
 const own = {
-  open_url: (url) => exec("/usr/bin/open", [url], { timeout: 10_000 }),
+  open_url: async (url) => {
+    const result = await exec("/usr/bin/open", [url], { timeout: 10_000 });
+    if (result.code !== 0) throw new Error(m.issueText("web"));
+  },
   sleep: (ms) => exec("/bin/sleep", [String(ms / 1000)], { timeout: ms + 5000 }).catch(() => null),
 };
 
@@ -40,12 +43,21 @@ export async function handleLink(click) {
     target = null;
   }
   if (!target) return "pass";
+  let issue;
   try {
     if (await handOver(target)) return "handled";
     if (target.kind === "web") await host.loadForwards(true);
-    await host.openTarget(target, own);
+    issue = await host.openTarget(target, own);
   } catch (e) {
+    issue = m.issueCode(target, e);
     notify({ title: `Couldn't open ${host.targetName(target)}`, body: host.message(e), level: "error" });
+  }
+  // No watcher took this job and there is no cx here. A transient view owns
+  // the dismissal timer. Never persist an error or hand it the original URL.
+  if (issue) {
+    try {
+      openOverlay({ mod: host.MOD, kind: "popup", width: 460, height: 56, props: { view: "issue", issue } });
+    } catch { /* Older hosts can still show the notification. */ }
   }
   return "handled";
 }

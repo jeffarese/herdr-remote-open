@@ -33,6 +33,7 @@ const S = { owner: null, beat: 0, inbox: [], seen: new Map(), keys: new Map(), m
 export const _state = S; // for the tests
 const WATCH_MS = 300;
 const OWNER_MS = 2000;
+const ISSUE_MS = 8000;
 
 // A stalled transfer must not hold the other tiles hostage. The host can still
 // finish cleaning up its files after a timeout, but its result is no longer used.
@@ -50,6 +51,7 @@ async function withDeadline(cx, ms, work) {
 }
 
 const roleOf = (p) => {
+  if (p?.view === "issue") return "issue";
   if (p?.view === "image") return "viewer";
   if (p?.view === "markdown") return "markdown";
   if (p?.view === "gallery") return "gallery";
@@ -80,6 +82,11 @@ export default class RemoteOpen extends View {
     if (this.role === "watcher") return this.initWatcher(cx);
     this.handle = cx.focus_handle();
     this.handle.focus();
+    if (this.role === "issue") {
+      const overlay = props()?.overlay;
+      if (!checking()) cx.timer.after(ISSUE_MS, () => closeOverlay(overlay));
+      return;
+    }
     if (this.role === "viewer" || this.role === "markdown") {
       this.fit = true;
       this.body = null;
@@ -173,17 +180,35 @@ export default class RemoteOpen extends View {
     host.sweepCache().catch(() => {});
     cx.timer.every(WATCH_MS, (cx) => this.tick(cx));
     // Every copy gets each command: only the watcher on duty answers.
-    cx.spawn(async () => {
+    cx.spawn(async (cx) => {
       for (;;) {
         const c = await nextCommand();
-        if (S.owner === this.token) this.command(c);
+        if (S.owner === this.token) this.command(c, cx);
       }
     });
   }
 
+  // The floating chip remains visible even when the layout suppresses toasts.
+  // Expire on the existing watch tick, so no old timer can clear a newer issue.
+  showIssue(code, cx) {
+    this.issue = code;
+    this.issueUntil = Date.now() + ISSUE_MS;
+    cx.notify();
+  }
+
+  async openJob(job, cx) {
+    try {
+      const issue = await host.openTarget(job, cx);
+      if (issue) this.showIssue(issue, cx);
+    } catch (e) {
+      this.showIssue(m.issueCode(job, e), cx);
+      fail(`Couldn't open ${host.targetName(job)}`, e);
+    }
+  }
+
   // The gallery and Codex picker use the focused terminal or the one shown in
   // its place. An explicit address after the command picks another terminal.
-  command(c) {
+  command(c, cx) {
     const [name, address] = String(c).split(/:(.+)/);
     if (name !== "gallery" && name !== "codex") return;
     const f = focused();
@@ -191,6 +216,7 @@ export default class RemoteOpen extends View {
     const term = target && terminals().find((t) => t.address === target);
     const pane = target && panes().find(p => p.terminal === target);
     if (!target || (address && !term && !pane)) {
+      this.showIssue("terminal", cx);
       notify({ title: name === "codex" ? "No terminal for Codex links" : "No terminal for the gallery", body: address ? `There's no terminal ${address}.` : "Focus a terminal first.", level: "error", timeout: 4000 });
       return;
     }
@@ -216,7 +242,7 @@ export default class RemoteOpen extends View {
     S.inbox.push(...host.takeClicks());
     while (S.inbox.length) {
       const job = S.inbox.shift();
-      if (now - job.at < 15_000) cx.spawn((cx) => host.openTarget(job, cx).catch((e) => fail(`Couldn't open ${host.targetName(job)}`, e)));
+      if (now - job.at < 15_000) cx.spawn((cx) => this.openJob(job, cx));
     }
     if (now - this.swept > 5000) {
       this.swept = now;
@@ -230,6 +256,10 @@ export default class RemoteOpen extends View {
 
   // Every copy draws its chip again when the forwards change, the one on duty or not.
   redraw(cx) {
+    if (this.issue && Date.now() >= this.issueUntil) {
+      this.issue = null;
+      cx.notify();
+    }
     const minute = Math.floor(Date.now() / 30_000);
     if (host.expire() || host.forwardsVersion() !== this.shown || (minute !== this.minute && host.forwards().some((r) => r.until))) {
       this.shown = host.forwardsVersion();
@@ -313,9 +343,12 @@ export default class RemoteOpen extends View {
     });
     const { machine } = m.splitAddress(address);
     try {
-      if (target.kind === "web") await host.openWeb(machine, target.url, cx);
-      else await host.openFile(machine, target.path, { terminal: address, cwd: req.cwd ?? null });
+      if (target.kind === "web") {
+        const issue = await host.openWeb(machine, target.url, cx);
+        if (issue) this.showIssue(issue, cx);
+      } else await host.openFile(machine, target.path, { terminal: address, cwd: req.cwd ?? null });
     } catch (e) {
+      this.showIssue(m.issueCode(target, e), cx);
       fail(target.kind === "web" ? "Couldn't open the link" : `Couldn't open ${m.baseName(target.path)}`, e);
     }
   }
@@ -404,10 +437,17 @@ export default class RemoteOpen extends View {
       }
       // No watcher in this layout: copy it from here, then close.
       this.busy = it.job.path;
+      this.note = null;
       cx.notify();
       cx.spawn(async (cx) => {
-        await host.openTarget(it.job, cx).catch((e) => fail(`Couldn't open ${m.baseName(it.job.path)}`, e));
-        closeOverlay(overlay);
+        try {
+          await host.openTarget(it.job, cx);
+          closeOverlay(overlay);
+        } catch (e) {
+          this.busy = null;
+          this.note = m.issueText(m.issueCode(it.job, e));
+          cx.notify();
+        }
       });
       return;
     }
@@ -721,7 +761,15 @@ export default class RemoteOpen extends View {
   // -------------------------------------------------------------------------
 
   render() {
-    if (this.role === "watcher") return views.chip({ forwards: host.forwards(), act: { list: () => this.openList() } });
+    if (this.role === "issue") return views.issue(m.issueText(props()?.issue), () => closeOverlay(props()?.overlay), this.handle);
+    if (this.role === "watcher") return views.chip({
+      forwards: host.forwards(),
+      issue: this.issue ? m.issueText(this.issue) : null,
+      act: {
+        list: () => this.openList(),
+        dismiss: cx => { this.issue = null; cx.notify(); },
+      },
+    });
     if (this.role === "viewer") return views.viewer({ props: props() ?? {}, fit: this.fit, body: this.body, note: this.note, handle: this.handle, barHeight: host.BAR, act: this.viewerActs() });
     if (this.role === "markdown") return views.markdownViewer({ props: props() ?? {}, note: this.note, handle: this.handle, barHeight: host.BAR, act: this.viewerActs() });
     if (this.role === "gallery") return views.gallery(this.galleryUi());

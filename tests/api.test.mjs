@@ -45,6 +45,8 @@ test("the views only call methods gpui-kit has", { skip: !dts && "no gpui-kit.d.
     views.chip({ forwards: [], act }),
     views.chip({ forwards: fw.slice(0, 1), act }),
     views.chip({ forwards: fw, act }),
+    views.chip({ forwards: fw, act, issue: "Connection failed" }),
+    views.issue("Connection failed", act.dismiss, handle),
     views.forwardsList({ forwards: fw, now: Date.now(), handle, act }),
     views.forwardsList({ forwards: [], now: Date.now(), handle, act }),
   ];
