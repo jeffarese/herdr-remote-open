@@ -13,7 +13,7 @@ forwarded; then a small chip floats at the bottom of the window.
 ## What you see
 
 Every color comes from `theme()`. Icons are 24-unit stroke SVGs (lucide style, 2 px,
-`currentColor`) in the mod's folder: `image`, `forward`, `x`, `copy`, `download`, `external`,
+`currentColor`) in the mod's folder: `image`, `forward`, `x`, `copy`, `download`, `folder`, `external`,
 `fit`, `gallery` (lucide `images`), `prev`, `next` (chevrons), `refresh` (lucide `rotate-cw`). The menu's pane items reuse the shipped `mods/workspace-chrome/` icons (`panel-right`,
 `square`, `terminal`, `x`).
 
@@ -31,29 +31,29 @@ Every color comes from `theme()`. Icons are 24-unit stroke SVGs (lucide style, 2
 - **Image viewer** (a floating window, sized to the picture: fitted into 1100 × 760, at least
   380 × 240, plus the bar):
   - A 36 px title bar with a `border` line under it, 12 px left padding: the `image` icon
-    (`muted`), the file's name (semibold, never truncated), then in 11.5 px `dim`, truncated,
+    (`muted`), the file's name (semibold, truncated when needed), then in 11.5 px `dim`, truncated,
     `studio · 1200×700` (`this Mac` for a local terminal; the full remote path in its tooltip),
-    plus ` · 3 of 22` when opened from the gallery.
+    plus ` · 3 of 22` when opened from the gallery and ` · local copy` for remote files.
     A note replaces that text for 2.5 s after a button (`Copied to the clipboard`,
     `Saved to Downloads as shot (2).png`).
   - At the right, 24 px buttons, radius 6, `muted`, `hover` + `foreground` on hover: from the
     gallery only, **prev** and **next** (tooltips "Previous image (←, or the mouse's back
     button)", "Next image (→, or the mouse's forward button)"); **1:1** as
     a text label while fitted, the `fit` icon at actual size; **copy**; **download**
-    (Save to Downloads); **external** (Open in its app); **x** (Close).
+    (Save to Downloads), **folder** (Show in Finder), **external** (Open in its app) and **x** (Close).
   - The body on `canvas` (falling back to `background`), 8 px padding, the image centred: fitted
     to the body while fitting, else at its own size, scrolling both ways.
 - **Markdown viewer** (a floating window, 760 × 680): the image viewer's title bar with the
   `markdown` icon (a page with lines) and `studio` (or `this Mac`) as its text, and the buttons
   **copy** (the markdown source, `cx.write_to_clipboard`, note `Copied the markdown`),
-  **download**, **external** and **x**; no fit. The body is `TextView.markdown` from `gpui-base`,
+  **download**, **folder**, **external** and **x**. The body is `TextView.markdown` from `gpui-base`,
   selectable and scrollable, 22 px side and 14 px top padding, 13.5 px type in `foreground`.
 - **Terminal menu** (pointer popup, 270 × 360 from `mod.json`): on `popover`, 5 px padding,
   12.8 px type. 31 px rows, radius 7, 8 px padding, 9 px gap: a 14 px icon (`muted`), the label
   (truncated, tooltip), the key in 11 px `dim` at the right. The selected row (arrow keys) on
   `selected`, hovered rows on `hover`, 1 px `border` rules between groups:
-  - up to four images and markdown files, newest first, `Open chart.png`, the `image` or
-    `markdown` icon, tooltip `machine: path`;
+  - up to four images, Markdown files, HTML pages, PDFs, text files or Office documents, newest first.
+    Each row has a folder button to select the file in Finder.
   - **All images…** with the `gallery` icon and, as its key, how many the screen shows (`22`;
     nothing for none). Tooltip "Every image and markdown file this terminal printed". There for
     every terminal, since history can hold some the screen doesn't;
@@ -69,7 +69,7 @@ Every color comes from `theme()`. Icons are 24-unit stroke SVGs (lucide style, 2
   body on `canvas`, scrolling down, 10 px padding, tiles wrapping with an 8 px gap:
   - a tile is 196 px wide, 6 px padding, radius 8, `hover` behind it, its path as tooltip: a
     124 px picture box on `background`, radius 6, with the picture fitted inside it (never
-    enlarged), then the file name in 11.5 px, truncated;
+    enlarged), then the file name in 11.5 px, truncated, and a folder button.
   - before its picture is made the box shows the `image` icon (22 px, `dim`) pulsing (0.4 to 1,
     1100 ms); a markdown file shows the `markdown` icon; a picture that couldn't be made shows
     `x`, with the reason under the path in the tooltip;
@@ -123,11 +123,12 @@ answered, for as long as their label stays.
 
 **⌘-clicks.**
 - The two `mod.json` rules use Rust regex search. First match file paths with a supported
-  extension, including HTML, ZIP and `.command` inside `.codex-artifacts/`. The URL rule covers
+  extension, including HTML in any folder, and ZIP and `.command` inside `.codex-artifacts/`. The URL rule covers
   localhost and sign-in candidates, plus `file://` URIs. The layout's root
   `"link_handlers": ["remote-open", …]` turns them on.
-- `link.js` exports `handleLink({link, source})` and returns `"pass"` unless `model.linkTarget`
-  says the click is ours: `source.machine` is set (else the machine part of `source.terminal`), and
+- `link.js` exports `handleLink({link, source})`. Local HTML paths go directly to the browser.
+  Other local clicks return `"pass"`. Remote clicks use the machine from `source.machine`
+  or `source.terminal` and are handled when
   - a `url` link passes `loopbackTarget` (the same test as a request: a localhost page with a
     port of 1024 or more, or a sign-in with such a redirect); or
   - a file path or `file://` URI names a type remote-open opens on click. Herdr gives `link.path` null for another
@@ -135,7 +136,7 @@ answered, for as long as their label stays.
     `#L5-L12` is taken off when the name doesn't end in a known type with it, `file://` is
     decoded, a relative path is joined to `source.cwd` (none: pass), and `~/…` is kept for its
     machine (`/bin/sh -c 'printf "%s\n" "$HOME"'` with `on`).
-- A click that is ours is handed to the watcher: `link.js` appends `{id, at, kind, machine,
+- A remote click that is ours is handed to the watcher. `link.js` appends `{id, at, kind, machine,
   url | path}` to the JSON list in `localStorage["clicks"]`. Herdr runs a link handler without a
   view (no `cx`: no timers, no `cx.open_url`) and shares `localStorage` between it and the mod's
   copies without props, which the watcher is. The watcher on duty takes the list off at each
@@ -193,8 +194,8 @@ answered, for as long as their label stays.
   markdown over 2 MiB.
 - Markdown goes to its viewer as text in its props, decoded from UTF-8 in model.js (the runtime
   has no `TextDecoder`; a bad byte becomes U+FFFD), under the key `remote-open-markdown`.
-- Its links: `http`/`https` open with `cx.open_url` (`on_link_click`); relative links and
-  anchors do nothing.
+- Web links use `cx.open_url`. HTML file links resolve against the source document on
+  its machine. Other file links and anchors do nothing.
 - The viewer is `openOverlay({kind:"window", key:"remote-open-viewer", …})`, so a new image
   replaces the one shown. Its size comes from the image's own header (PNG, GIF, BMP, WebP, JPEG
   SOF, SVG `width`/`height`/`viewBox`).
@@ -210,6 +211,10 @@ answered, for as long as their label stays.
 - Save copies into `~/Downloads` with `cp -n`, as `name (2).png` when the name is taken, checking
   with `test -e`.
 - Open runs `open` on the cached copy: the person's app for that type, usually Preview.
+- The folder button and ⌘R use `open -R` on the original local path. For a remote file,
+  **Show local copy in Finder** selects the viewer's cache file. From a menu or gallery,
+  fetch a full copy on demand. A local folder link opens in Finder. Remote folders stay in
+  the gallery. Never accept a Finder request from a program or the automatic click queue.
 - Buttons stop `mouse_down`, so dragging works only from the bar's empty parts.
 
 **Menu.**
@@ -222,7 +227,7 @@ answered, for as long as their label stays.
   well, first.
 - It checks them on that machine with one `/bin/sh` test, `~` and relative paths resolved
   against the terminal's cwd, at most 120 of the newest, and keeps the files. The four newest
-  get rows; the count goes on **All images…**.
+  get rows. Only images and Markdown count toward **All images…**.
 - Choosing an image hands the job to the watcher's inbox and closes the menu at once. A closed
   menu would drop a copy halfway. With no live watcher it copies the file itself and closes after.
 - Pane items run the same commands as the shipped menu, with `target.pane` / `target.terminal`.
@@ -256,7 +261,8 @@ answered, for as long as their label stays.
 **Codex links.** The Codex pane menu and the `codex` command open a dialog for the target
 terminal. Fullscreen Codex draws some captions without an OSC 8 destination. Only on request,
 run the fixed Python reader in `codex.js` on that machine with the terminal ID, cwd and any
-explicit resume ID. Match captions and file citations on the `hc read` screen to final replies
+explicit resume ID. Match captions, file citations and visible sidebar tabs on the `hc read`
+screen to assistant progress messages and final replies
 in the last 4 MiB of each of up to 12 recent interactive Codex logs in the same folder.
 Read the Codex SQLite index in read-only mode. Return just visible file labels and paths from
 the best match. Different results with equal numbers of matching captions are ambiguous.
@@ -264,10 +270,12 @@ Show the source machine, captions, paths and actions. Use the same watcher hando
 terminal menu. The picker saves ZIP and DMG files from any folder without opening them. A
 linked folder opens the gallery on that folder's images and Markdown. List direct, non-hidden
 regular files on demand, skipping symlinks. Refresh rereads the same folder.
-An explicit choice or path click in `.codex-artifacts/` can also preview a
-standalone HTML file (base64 data URL in an iframe with only `allow-scripts`), save a ZIP
-without unpacking it, or show a `.command` copy as `.txt` with `open -e`. Keep these actions
-out of `opensHere`, which governs automatic requests.
+For an explicit HTML choice, ask Launch Services for the HTTPS handler and use Safari
+as a fallback. Send the original local file to the browser so relative assets load. For a
+remote file, open a sandboxed preview (base64 data URL in an iframe with only `allow-scripts`).
+Inside `.codex-artifacts/` a click can also save a ZIP without unpacking it or show a
+`.command` copy as `.txt` with `open -e`. Keep these actions out of `opensHere`, which
+governs automatic requests.
 
 **Palette.** The "Remote open" group contains **Forwarded ports** (`mod.open`), **Images in this
 terminal** (`remote-open.gallery`) and **Codex links in this terminal** (`remote-open.codex`).

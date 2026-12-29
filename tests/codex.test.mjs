@@ -12,13 +12,13 @@ function fixture(t) {
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   mkdirSync(join(dir, "sessions"));
   writeFileSync(join(dir, "hc"), '#!/bin/sh\n[ "$1" = read ] && [ "$2" = t9 ] || exit 1\nprintf "%s" "$SCREEN"\n', { mode: 0o755 });
-  const add = (id, reply, cwd = "/app", source = "cli", trailing = "") => {
+  const add = (id, reply, cwd = "/app", source = "cli", trailing = "", phase = "final_answer") => {
     const path = join(dir, "sessions", "rollout-" + id + ".jsonl");
     const rows = [
       { type: "response_item", payload: { role: "user", content: [{ type: "input_text", text: "[Mobile](/private.png)" }] } },
-      { type: "response_item", payload: { role: "assistant", phase: "final_answer", content: [{ type: "output_text", text: reply }] } },
-      { type: "event_msg", payload: { type: "task_complete", last_agent_message: reply } },
+      { type: "response_item", payload: { role: "assistant", phase, content: [{ type: "output_text", text: reply }] } },
     ];
+    if (phase === "final_answer") rows.push({ type: "event_msg", payload: { type: "task_complete", last_agent_message: reply } });
     writeFileSync(path, "x".repeat(540000) + "\n" + rows.map(row => JSON.stringify(row)).join("\n") + "\n" + trailing);
     execFileSync("python3", ["-I", "-c", `
 import sqlite3,sys
@@ -49,6 +49,34 @@ test("only file destinations behind visible Codex captions and citations leave t
     ["Slides.pdf", "/app/.codex-artifacts/Slides.pdf"],
   ]);
   assert.deepEqual(read("Nothing to see here"), []);
+});
+
+test("a visible link works during the turn, including a caption wrapped beside a sidebar", t => {
+  const { add, read } = fixture(t);
+  add("current", "[open the original walkthrough now](</tmp/deck 1/index.html>) [Hidden](/tmp/hidden.md)", "/app", "cli", "", "commentary");
+  assert.deepEqual(read("                        │ notes.md ×\nYou can open the original │ 1 <html>\n   walkthrough now.       │ 2 ..."), [
+    ["open the original walkthrough now", "/tmp/deck 1/index.html"],
+  ]);
+  assert.deepEqual(read("index.html in some tool output"), []);
+});
+
+test("open tabs from an older response do not mask the current HTML link", t => {
+  const { add, read } = fixture(t);
+  const update = JSON.stringify({ type: "response_item", payload: { role: "assistant", phase: "commentary",
+    content: [{ type: "output_text", text: "[Try the demo](demo/index.html)" }] } });
+  add("main", "[First](a.pdf) [Second](b.pdf)", "/app", "cli", update);
+  assert.deepEqual(read("Try the demo │ a.pdf ×  b.pdf ×  index.html ×"), [
+    ["Try the demo", "demo/index.html"], ["a.pdf", "a.pdf"], ["b.pdf", "b.pdf"],
+  ]);
+});
+
+test("visible Codex sidebar tabs can recover an off-screen link by filename, without guessing between sessions", t => {
+  const { add, read } = fixture(t);
+  add("one", "[Demo](./motion/index.html) [Deck](./Sample-VP-Walkthrough.pptx) [Private](/tmp/offscreen.pdf)");
+  const screen = "user prompt │ ‹  Sample-VP…rough.pptx ×   index.html   ×\n            │ 1 <!DOCTYPE html>";
+  assert.deepEqual(read(screen), [["index.html", "./motion/index.html"], ["Sample-VP…rough.pptx", "./Sample-VP-Walkthrough.pptx"]]);
+  add("two", "[Other](./other/index.html)");
+  assert.equal(read("status │ index.html ×"), null);
 });
 
 test("two sessions with the same labels are ambiguous unless resuming an explicit thread", (t) => {

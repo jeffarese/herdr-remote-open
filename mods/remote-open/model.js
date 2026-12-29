@@ -61,7 +61,7 @@ const MARKDOWN_RE = new RegExp(`\\.(${MARKDOWN_EXTS.join("|")})$`, "i");
 export const isMarkdown = (path) => MARKDOWN_RE.test(path ?? "");
 export const MARKDOWN_MAX = 2 * 1024 * 1024;
 
-// What Herdr's own viewer shows, and so what the right-click menu offers.
+// What the gallery and Herdr's own viewers show.
 export const isViewable = (path) => isImage(path) || isMarkdown(path);
 
 // Other files that open in their Mac app. Only kinds that can't run anything: no apps, scripts
@@ -70,6 +70,11 @@ export const DOC_EXTS = ["pdf", "txt", "csv", "json", "log"];
 const DOC_RE = new RegExp(`\\.(${DOC_EXTS.join("|")})$`, "i");
 export const isDocument = (path) => DOC_RE.test(path ?? "");
 export const opensHere = (path) => isViewable(path) || isDocument(path);
+
+// These require an explicit choice. Never add them to the types a program
+// can ask to open automatically. Office documents are Finder-only.
+export const isHtml = (path) => /\.html?$/i.test(path);
+export const isOffice = (path) => /\.(pptx|docx|xlsx)$/i.test(path);
 
 // The request the shim puts on its terminal: {"v":1,"id","t","arg","cwd"}.
 export function parseRequest(value) {
@@ -403,9 +408,9 @@ export function decodeUtf8(bytes) {
 }
 
 // ---------------------------------------------------------------------------
-// Image and markdown paths in a terminal's text, for the right-click menu
+// Printed paths for the right-click menu and gallery.
 
-const EXT = [...IMAGE_EXTS, ...MARKDOWN_EXTS].join("|");
+const EXT = [...IMAGE_EXTS, ...MARKDOWN_EXTS, ...DOC_EXTS, "html?", "pptx", "docx", "xlsx"].join("|");
 const QUOTED = new RegExp(`(["'\`])((?:file://)?[^"'\`\\n]*?\\.(?:${EXT}))\\1`, "gi");
 // Consume a whole token before checking its suffix. Searching for an extension
 // from every position in a long log line or base64 payload is quadratic.
@@ -579,25 +584,20 @@ function contextDirsAbove(lines, dirsByLine, i) {
   return { parents, others };
 }
 
-function cleanViewable(raw) {
+function cleanPrintedFile(raw, menu) {
   let p = raw;
-  if (/^file:\/\//i.test(p)) {
-    try {
-      p = decodeURIComponent(new URL(p).pathname);
-    } catch {
-      return null;
-    }
-  }
+  if (/^file:\/\//i.test(p)) p = classify(p, null)?.path;
   // "//host/x.png" is the end of a web link, not a file.
-  if (!p || p.startsWith("//") || !isViewable(`x${p}`) || hasControl(p)) return null;
+  if (!p || p.startsWith("//") || hasControl(p)) return null;
+  if (!isViewable(p) && !(menu && (isHtml(p) || isOffice(p) || isDocument(p)))) return null;
   if (/^\.[A-Za-z]+$/.test(p)) return null; // a bare ".png" or ".md"
   return p;
 }
 
-// The image and markdown paths printed in `text`, the most recent first, at most `max`. Relative ones are
+// The gallery or menu files printed in `text`, most recent first, at most `max`. Relative ones are
 // offered both as printed (for the terminal's folder) and joined with explicit directory headers printed
 // above them; the machine drops whichever aren't files there.
-export function filePaths(text, max = 8) {
+export function filePaths(text, max = 8, menu = false) {
   const lines = terminalLines(text);
   const dirsByLine = lines.map(lineDirs);
   const seen = new Set();
@@ -631,7 +631,7 @@ export function filePaths(text, max = 8) {
     }
     found.sort((a, b) => b.at - a.at);
     for (const f of found) {
-      const p = cleanViewable(f.path);
+      const p = cleanPrintedFile(f.path, menu);
       if (!p) continue;
       if (p.startsWith("/") || p.startsWith("~/")) {
         emit(p);
@@ -725,8 +725,8 @@ const COORDS = /(?::\d+(?::\d+)?(?:-\d+(?::\d+)?)?|#L\d+(?:-L?\d+)?)$/;
 // Only an explicit choice can take these actions. In particular opensHere()
 // stays narrower for requests that programs can send without a click.
 export function artifactAction(path) {
+  if (isHtml(path)) return "preview";
   if (!/(?:^|\/)\.codex-artifacts\//.test(path)) return null;
-  if (/\.html?$/i.test(path)) return "preview";
   if (/\.zip$/i.test(path)) return "download";
   if (/\.command$/i.test(path)) return "source";
   return null;
@@ -754,7 +754,7 @@ function cleanClickedFile(link) {
 
 // A Markdown destination from the Codex picker, including a percent-encoded
 // ordinary path. A file URI is decoded exactly once by classify().
-export function codexPath(raw, cwd, directory = false) {
+export function codexPath(raw, cwd, directory = false, local = false) {
   if (typeof raw !== "string" || !raw || raw.startsWith("//")) return null;
   if (!/^file:\/\//i.test(raw)) {
     try {
@@ -768,8 +768,9 @@ export function codexPath(raw, cwd, directory = false) {
   if (!directory) text = text.replace(COORDS, "");
   const path = text.startsWith("~/") ? text : classify(text, cwd)?.path;
   if (!path || path === "/") return null;
-  if (directory) return /\.app\/?$/i.test(path) ? null : path;
-  return opensHere(path) || codexAction(path) ? path : null;
+  if (/\.app\/?$/i.test(path)) return null;
+  // Local links of other types may be selected in Finder, never launched.
+  return directory || local || opensHere(path) || codexAction(path) || isOffice(path) ? path : null;
 }
 
 // What a ⌘-click asks of remote-open, or null for a click that stays Herdr's. Ours are the ones
@@ -781,14 +782,18 @@ export function linkTarget(click) {
   const link = click?.link;
   const src = click?.source;
   const machine = (typeof src?.machine === "string" && src.machine) || splitAddress(src?.terminal ?? "").machine;
-  if (!link || !machine || hasControl(machine)) return null;
+  if (!link || !src || (machine && hasControl(machine))) return null;
+  if (!machine && (typeof src.terminal !== "string" || !src.terminal || hasControl(src.terminal))) return null;
   if (link.kind === "url" && !/^file:\/\//i.test(link.url)) {
+    if (!machine) return null;
     const page = typeof link.url === "string" && !hasControl(link.url) ? classify(link.url, null) : null;
     return page?.kind === "web" && loopbackTarget(page.url) ? { kind: "web", machine, url: page.url } : null;
   }
   if (link.kind !== "file" && link.kind !== "url") return null;
   const text = cleanClickedFile(link);
-  if (!text) return null;
+  // A local HTML path should open with a browser even when an editor owns
+  // the file extension. All other local clicks still belong to Herdr.
+  if (!text || (!machine && !isHtml(text))) return null;
   if (text.startsWith("~/")) return { kind: "file", machine, path: text };
   const cwd = typeof src.cwd === "string" && src.cwd.startsWith("/") && !hasControl(src.cwd) ? src.cwd : null;
   const file = classify(text, cwd);

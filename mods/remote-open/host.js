@@ -531,7 +531,7 @@ export async function codexLinks(address, cwd, term) {
   if (links === null) throw new Error("Several replies match. Scroll to show more of the reply.");
   const out = [];
   for (const [label, raw, directory = false] of links) {
-    const path = m.codexPath(raw, cwd, directory === true);
+    const path = m.codexPath(raw, cwd, directory === true, !machine);
     if (path && typeof label === "string" && label && !m.hasControl(label)) out.push({ label, path, directory: directory === true });
   }
   if (links.length && !out.length) throw new Error("Found Codex links, but none of these file types are supported.");
@@ -547,7 +547,40 @@ const FRAME = `set -e
   printf '%s' '"></iframe>'
 } > "$2"`;
 
+// Use the HTTPS handler, not the .html file association (often a code editor).
+// Launch Services only looks up the app. No URL is fetched.
+const BROWSER = `ObjC.import("AppKit")
+$.NSWorkspace.sharedWorkspace.URLForApplicationToOpenURL($.NSURL.URLWithString("https://example.com/")).path.js`;
+
+async function openInBrowser(path) {
+  const found = await exec("/usr/bin/osascript", ["-l", "JavaScript", "-e", BROWSER], { timeout: 5000 }).catch(() => null);
+  const app = found?.code === 0 ? found.stdout?.trim() ?? "" : "";
+  const open = (flag, name) => exec("/usr/bin/open", [flag, name, path], { timeout: 10_000 }).catch(() => null);
+  if (app.startsWith("/") && app.endsWith(".app") && !m.hasControl(app)) {
+    if ((await open("-a", app))?.code === 0) return;
+  }
+  const r = await open("-b", "com.apple.Safari");
+  if (r?.code !== 0) throw new Error(`Couldn't open ${m.baseName(path)} in a browser.`);
+}
+
+// Keep a local page in its original folder so relative images, CSS and JS
+// resolve. Only the selected HTML crosses machines, inside a sandboxed page.
+async function browserPage(machine, path) {
+  if (!machine) return path;
+  const { local } = await fetchFile(machine, path);
+  const preview = local.replace(/\.txt$/, "");
+  try {
+    const r = await exec("/bin/sh", ["-c", FRAME, "sh", local, preview], { timeout: 30_000 });
+    if (r.code !== 0) throw new Error(`Couldn't prepare a preview of ${m.baseName(path)}.`);
+    await quarantine(preview);
+    return preview;
+  } finally {
+    await fs.unlink(local).catch(() => {});
+  }
+}
+
 async function openArtifact(machine, path, action) {
+  if (action === "preview") return openInBrowser(await browserPage(machine, path));
   const name = m.baseName(path);
   const { local } = await fetchFile(machine, path);
   if (action === "download") {
@@ -561,15 +594,25 @@ async function openArtifact(machine, path, action) {
     if (r.code !== 0) throw new Error(`Couldn't show the source of ${name}.`);
     return;
   }
-  const preview = `${local}.html`;
-  try {
-    const r = await exec("/bin/sh", ["-c", FRAME, "sh", local, preview], { timeout: 30_000 });
-    if (r.code !== 0) throw new Error(`Couldn't prepare a preview of ${name}.`);
-    await quarantine(preview);
-    if (!(await openInApp(preview))) throw new Error(`Couldn't open a preview of ${name}.`);
-  } finally {
-    await fs.unlink(local).catch(() => {});
+}
+
+// Only a user action can reach Finder. A viewer has both the source path and
+// a full-size cache file. A gallery thumbnail is never a full-size copy.
+export async function revealInFinder({ machine, path, local, directory }, current = () => true) {
+  if (typeof path !== "string" || !/^(?:~\/|\/)/.test(path) || m.hasControl(path)) throw new Error("No file to show in Finder.");
+  path = await expandHome(machine, path);
+  let target = path;
+  if (machine) {
+    if (directory || !(m.opensHere(path) || m.codexAction(path) || m.isOffice(path))) throw new Error("No local copy available.");
+    if (local) target = local;
+    else if (m.isHtml(path)) target = await browserPage(machine, path);
+    else target = (await fetchFile(machine, path)).local;
   }
+  if (!current()) return;
+  if (typeof target !== "string" || !target.startsWith("/") || m.hasControl(target)) throw new Error("Invalid Finder path.");
+  const args = directory ? ["-b", "com.apple.finder", target] : ["-R", target];
+  const r = await exec("/usr/bin/open", args, { timeout: 10_000 }).catch(() => null);
+  if (r?.code !== 0) throw new Error(`Couldn't show ${m.baseName(path)} in Finder.`);
 }
 
 // What the menu or a ⌘-click asked for (model.linkTarget / model.linkClick): a page, or a file on its machine.
@@ -854,7 +897,7 @@ export async function terminalFiles(address, cwd, max = 5, lines = 0, sleep = nu
   // Directory-relative names can produce several guesses per match. A deleted
   // batch of screenshots should not crowd older, existing files out of history.
   const budget = lines > 0 && max === m.GALLERY_MAX ? m.HISTORY_LINES : Math.max(64, max * 6);
-  const found = m.filePaths(text, budget + 1);
+  const found = m.filePaths(text, budget + 1, scan?.menu);
   if (!found.length) return [];
   const truncated = found.length > budget;
   if (truncated) found.pop();

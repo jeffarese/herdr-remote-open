@@ -248,13 +248,33 @@ test("every other ⌘-click stays Herdr's", () => {
   assert.equal(m.linkTarget(click(url("https://example.com/localhost"))), null, "an ordinary page");
   assert.equal(m.linkTarget(click(url("http://localhost/"))), null, "no port to forward");
   assert.equal(m.linkTarget(click(url("http://localhost:80/"))), null);
-  assert.equal(m.linkTarget(click(file("build/index.html"))), null, "nothing that can run");
+  assert.equal(m.linkTarget(click(file("build/index.html.js"))), null);
   assert.equal(m.linkTarget(click(file("run.sh:3", { line: 3 }))), null);
   assert.equal(m.linkTarget(click(file("runs/loss.png"), { cwd: null })), null, "nowhere to resolve it against");
   assert.equal(m.linkTarget(click(file("a\u0007.png"))), null);
   assert.equal(m.linkTarget(click({ kind: "mail", raw: "mailto:a@example.com" })), null);
   assert.equal(m.linkTarget(null), null);
   assert.equal(m.linkTarget({ link: url("http://localhost:5173/") }), null);
+});
+
+test("a deliberate HTML click works on either machine, without adding HTML to program requests or galleries", () => {
+  const here = { terminal: "t4", machine: null };
+  const path = "/home/sandbox/app/build/Slide 1.HTML";
+  assert.deepEqual(m.linkClick(click(file("./build/Slide 1.HTML"), here)), {
+    kind: "file", machine: null, path, terminal: "t4", cwd: "/home/sandbox/app",
+  });
+  assert.equal(m.linkClick(click(url("file:///tmp/Day%201.htm"), here)).path, "/tmp/Day 1.htm");
+  assert.equal(m.linkClick(click(url("file://elsewhere/tmp/Day.htm"), here)), null);
+  assert.equal(m.linkClick(click(url("https://example.com/index.html"), here)), null);
+  assert.equal(m.linkClick({ link: file("/tmp/demo.htm"), source: {} }), null);
+  assert.equal(m.linkClick(click(file("./build/index.html"))).path, "/home/sandbox/app/build/index.html");
+  assert.equal(m.opensHere(path), false);
+  assert.equal(m.isViewable(path), false);
+  assert.equal(m.codexPath("build/Slide%201.HTML", "/home/sandbox/app"), path);
+  const screen = 'Viewed image /tmp/motion1.png\n"/tmp/Slide 1.html"\nreports/deck.pptx\nhttps://host/sample.htm';
+  assert.deepEqual(m.filePaths(screen), ["/tmp/motion1.png"]);
+  assert.deepEqual(m.filePaths(screen, 10, true), ["reports/deck.pptx", "/tmp/Slide 1.html", "/tmp/motion1.png"]);
+  assert.deepEqual(m.filePaths("Read placement.json\nCreated out.csv", 10, true), ["out.csv", "placement.json"]);
 });
 
 test("waiting clicks are read back only when they are whole", () => {
@@ -281,9 +301,10 @@ test("mod.json's link rules reach link.js with every click that could be ours", 
     assert.ok(rule("file").test(`/tmp/a.${ext}`), ext);
     assert.ok(rule("file").test(`/tmp/A.${ext.toUpperCase()}`), ext);
   }
-  assert.equal(rule("file").test("/tmp/a.html"), false);
+  assert.equal(rule("file").test("/tmp/a.HTML"), true);
+  assert.equal(rule("file").test("/tmp/a.htm"), true);
   assert.ok(rule("url").test("file:///tmp/My%20image.png"));
-  for (const ext of ["html", "htm", "zip", "command"]) {
+  for (const ext of ["zip", "command"]) {
     assert.ok(rule("file").test(`.codex-artifacts/test/a.${ext}`));
     assert.ok(rule("file").test(`/tmp/.codex-artifacts/a.${ext}`));
     assert.equal(rule("file").test(`/tmp/a.${ext}`), false);
@@ -450,10 +471,12 @@ test("Codex artifact clicks survive handoff without widening what a remote progr
     assert.equal(job.path, "/home/sandbox/app/" + raw);
     assert.equal(m.artifactAction(job.path), action);
     assert.equal(m.opensHere(job.path), false);
-    assert.equal(m.linkClick(click(file("out/" + fileName))), null);
-    assert.equal(m.linkClick(click(file(".codex-artifacts/../" + fileName))), null);
-    assert.equal(m.codexPath(".codex-artifacts/../" + fileName, "/app"), action === "download" ? "/app/" + fileName : null);
-    assert.equal(m.linkClick(click(file(raw), { terminal: "t1", machine: null })), null);
+    if (action !== "preview") {
+      assert.equal(m.linkClick(click(file("out/" + fileName))), null);
+      assert.equal(m.linkClick(click(file(".codex-artifacts/../" + fileName))), null);
+      assert.equal(m.codexPath(".codex-artifacts/../" + fileName, "/app"), action === "download" ? "/app/" + fileName : null);
+      assert.equal(m.linkClick(click(file(raw), { terminal: "t1", machine: null })), null);
+    }
     assert.equal(m.parseClicks(JSON.stringify([{ id: "c", at: 123, ...job }])).length, 1);
   }
 });

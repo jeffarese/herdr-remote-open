@@ -2,8 +2,8 @@
 // calls handleLink for the ones mod.json's link_handlers match, in the layouts whose
 // "link_handlers" name this mod. model.linkTarget says which of them are ours: in another
 // machine's terminal, a page on its localhost, a sign-in that redirects there, or a file
-// remote-open opens here. Every other click is passed on, so this Mac's terminals keep Herdr's
-// own opener.
+// remote-open opens here. HTML files on this Mac go directly to the browser. Every other
+// local click is passed on to Herdr's own opener.
 //
 // Herdr runs this without a view: no `cx`, so no timer and no `cx.open_url`. The watcher (main.js)
 // has both and holds the forwards, so the click is left for it in localStorage, which Herdr
@@ -45,7 +45,7 @@ export async function handleLink(click) {
   if (!target) return "pass";
   let issue;
   try {
-    if (await handOver(target)) return "handled";
+    if (target.machine && await handOver(target)) return "handled";
     if (target.kind === "web") await host.loadForwards(true);
     issue = await host.openTarget(target, own);
   } catch (e) {

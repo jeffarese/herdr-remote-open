@@ -132,9 +132,9 @@ export default class RemoteOpen extends View {
       if (address && !checking())
         cx.spawn(async (cx) => {
           // All of them on the screen, for the gallery row's count; the newest few get rows.
-          const found = await host.terminalFiles(address, cwd, m.GALLERY_MAX, 0, (ms) => cx.sleep(ms)).catch(() => []);
+          const found = await host.terminalFiles(address, cwd, m.GALLERY_MAX, 0, (ms) => cx.sleep(ms), { menu: true }).catch(() => []);
           this.files = found.slice(0, m.MENU_FILES);
-          this.count = found.length;
+          this.count = found.filter(m.isViewable).length;
           cx.notify();
         });
     } else if (this.role === "gallery") {
@@ -372,24 +372,39 @@ export default class RemoteOpen extends View {
   items() {
     const { tg, term, address, cwd } = this.menuTarget();
     const { machine } = m.splitAddress(address ?? "");
+    const shortPath = path => cwd && path.startsWith(cwd + "/") ? path.slice(cwd.length + 1) : path;
+    const fileItem = (path, caption) => {
+      const action = caption ? m.codexAction(path) : m.artifactAction(path);
+      const finderOnly = !action && !m.opensHere(path);
+      const file = action === "download" ? "download" : m.isImage(path) ? "image" : m.isMarkdown(path) ? "markdown" : "external";
+      let hint = caption ? path.split(".").pop().toUpperCase() : "";
+      if (finderOnly) hint = machine ? "Local copy" : "Finder";
+      else if (action === "preview") hint = !caption ? "Browser" : machine ? "Preview HTML" : "Open in browser";
+      else if (action === "download") hint = `Save ${hint}`;
+      else if (action === "source") hint = "View source";
+      return {
+        label: caption || `${finderOnly ? "Show" : "Open"} ${m.baseName(path)}`,
+        detail: caption ? shortPath(path) : null,
+        tip: machine ? `${machine}: ${path}` : path,
+        file, hint, busy: this.busy === path,
+        finder: { machine, path },
+        job: finderOnly ? null : { kind: "file", machine, path, terminal: address, cwd, ...(caption ? { codex: true } : {}) },
+      };
+    };
     if (this.role === "codex") {
       return this.links.map(({ label, path, directory }) => {
-        const detail = cwd && path.startsWith(cwd + "/") ? path.slice(cwd.length + 1) : path;
-        if (directory) return { label, detail, tip: path, hint: "Gallery", file: "gallery", gallery: true, directory: path };
-        const action = m.codexAction(path);
-        const ext = path.split(".").pop().toUpperCase();
-        const hint = { preview: "Preview HTML", download: `Save ${ext}`, source: "View source" }[action] ?? ext;
-        const file = action === "download" ? "download" : m.isImage(path) ? "image" : m.isMarkdown(path) ? "markdown" : "external";
-        return { label, hint, file, detail, tip: path, job: { kind: "file", codex: true, machine, path, terminal: address, cwd }, busy: this.busy === path };
+        if (!directory) return fileItem(path, label);
+        return { label, detail: shortPath(path), tip: path, hint: "Gallery", file: "gallery", gallery: true, directory: path,
+          finder: machine ? null : { path, directory: true } };
       });
     }
     const parent = term?.parent && terminals().find((t) => t.address === term.parent);
     const toProgram = term?.labels?.["herdr.right-click"] === "program";
     // A terminal shown outside a tab (a layout block, a window) has no pane to split or close.
     const inTab = panes().some((pane) => pane.pane === tg.pane);
-    const files = this.files.map((path) => ({ label: `Open ${m.baseName(path)}`, tip: machine ? `${machine}: ${path}` : path, file: m.isMarkdown(path) ? "markdown" : "image", job: { kind: "file", machine, path, terminal: address, cwd }, busy: this.busy === path }));
+    const files = this.files.map(path => fileItem(path));
     if (term?.program?.key === "codex" || term?.report?.app === "codex" || panes().some(p => p.terminal === address && p.app === "codex")) {
-      files.unshift({ label: "Codex links…", file: "external", codex: true, tip: "Find visible file links in this project's recent Codex replies" });
+      files.unshift({ label: "Codex links…", file: "external", codex: true, tip: "Open links and sidebar tabs in the browser or show files in Finder" });
     }
     // Every image it printed, scrolled away ones too: the screen's count, as far as it knows yet.
     if (address) files.push({ label: "All images…", tip: "Every image and markdown file this terminal printed", file: "gallery", gallery: true, hint: this.count ? String(this.count) : "" });
@@ -451,11 +466,13 @@ export default class RemoteOpen extends View {
       });
       return;
     }
+    if (it.finder) return this.reveal(it.finder, cx);
     closeOverlay(overlay);
     run(it.cmd, it.args);
   }
 
   menuKey(e, cx) {
+    if (e.keystroke === "cmd-r" && !e.is_held) return this.reveal(this.items()[this.at]?.finder, cx);
     const n = this.items().length || 1;
     if (e.key === "down") this.at = (this.at + 1) % n;
     else if (e.key === "up") this.at = (this.at + n - 1) % n;
@@ -463,6 +480,33 @@ export default class RemoteOpen extends View {
     else if (e.key === "escape") return closeOverlay(props()?.overlay);
     else return;
     cx.notify();
+  }
+
+  // Keep the initiating view alive until a remote copy has arrived. Never
+  // hand a Finder request to the watcher or accept one from a terminal label.
+  reveal(target, cx) {
+    if (!target || this.busy) return;
+    const menu = this.role === "menu" || this.role === "codex";
+    const overlay = props()?.overlay;
+    const gen = this.gen;
+    this.busy = target.path;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      let expired = false;
+      const current = () => !expired && gen === this.gen;
+      try {
+        await withDeadline(cx, 60_000, host.revealInFinder(target, current));
+        if (current() && menu) closeOverlay(overlay);
+      } catch (e) {
+        if (current()) fail("Couldn't show in Finder", e);
+      } finally {
+        expired = true;
+        if (gen === this.gen) {
+          this.busy = null;
+          cx.notify();
+        }
+      }
+    });
   }
 
   // -------------------------------------------------------------------------
@@ -636,13 +680,14 @@ export default class RemoteOpen extends View {
   }
 
   close() {
-    if (this.role === "gallery") this.gen++;
+    this.gen = (this.gen ?? 0) + 1;
   }
 
   galleryUi() {
     const p = props() ?? {};
     const term = terminals().find((t) => t.address === p.terminal);
     const { machine } = m.splitAddress(p.terminal ?? "");
+    const folder = !machine && p.directory ? { path: p.directory, directory: true } : null;
     const from = [p.directory ? m.baseName(p.directory) : term?.title || term?.name || p.terminal, machine].filter(Boolean).join(" · ");
     const count = m.galleryCount(this.tiles);
     const failed = this.tiles.filter(t => t.state === "failed").length;
@@ -655,6 +700,8 @@ export default class RemoteOpen extends View {
           : `${from} · ${count || (this.problem ? "incomplete" : "none")}${pending ? ` · ${pending} previews left` : ""}`;
     return {
       tiles: this.tiles.map((t) => ({ ...t, busy: this.busy === t.path })),
+      machine,
+      folder,
       from: p.directory ?? p.terminal ?? "",
       status,
       problem: this.openError || this.problem || (failed
@@ -667,12 +714,16 @@ export default class RemoteOpen extends View {
       act: {
         // History can prepend rows between a render and a click.
         open: (path, cx) => this.openTile(this.tiles.findIndex(t => t.path === path), cx),
+        reveal: (path, cx) => this.reveal({ machine, path }, cx),
+        folder: (cx) => this.reveal(folder, cx),
         step: (d, cx) => this.stepTile(d, cx),
         reload: (cx) => this.loadGallery(cx),
         close: () => closeOverlay(p.overlay),
         key: (e, cx) => {
           if (e.key === "escape") closeOverlay(p.overlay);
-          else if (e.key === "r") this.loadGallery(cx);
+          else if (e.keystroke === "cmd-r") {
+            if (!e.is_held) this.reveal(folder, cx);
+          } else if (e.key === "r") this.loadGallery(cx);
           else if (e.key === "left" || e.key === "right") this.stepTile(e.key === "left" ? -1 : 1, cx);
         },
       },
@@ -722,6 +773,7 @@ export default class RemoteOpen extends View {
         this.flash("Copied the markdown", cx);
       },
       openApp: (cx) => cx.spawn(async (cx) => ((await host.openInApp(p.local)) ? null : this.flash("macOS couldn't open it", cx))),
+      reveal: (cx) => this.reveal({ machine: p.machine, path: p.path, local: p.local }, cx),
       // The gallery's next or previous image, in this window's place.
       step: (d, cx) => {
         const set = p.set;
@@ -744,11 +796,18 @@ export default class RemoteOpen extends View {
         const cwd = cwdOf(terminals().find((t) => t.address === p.terminal)) ?? p.cwd ?? null;
         host.openGallery(p.terminal, cwd, p.directory);
       },
-      // Web links go to the browser; anything else (a relative link, an anchor) stays put.
-      link: (url, cx) => /^https?:\/\//i.test(url ?? "") && cx.open_url(url),
+      // Resolve an HTML link beside the original Markdown, on its own machine.
+      link: (url, cx) => {
+        if (/^https?:\/\//i.test(url ?? "")) return cx.open_url(url);
+        if (!p.path?.startsWith("/")) return;
+        const path = m.codexPath(url, p.path.slice(0, p.path.lastIndexOf("/")) || "/");
+        if (m.isHtml(path)) cx.spawn(() => host.openTarget({ kind: "file", machine: p.machine, path }, cx)
+          .catch(e => fail(`Couldn't open ${m.baseName(path)}`, e)));
+      },
       close: () => closeOverlay(p.overlay),
       key: (e, cx) => {
         if (e.key === "escape") closeOverlay(p.overlay);
+        else if (e.keystroke === "cmd-r" && !e.is_held) this.viewerActs().reveal(cx);
         else if (e.key === "left" || e.key === "right") this.viewerActs().step(e.key === "left" ? -1 : 1, cx);
         else if (this.role === "viewer" && (e.key === "space" || e.key === "f")) {
           this.fit = !this.fit;
@@ -773,7 +832,7 @@ export default class RemoteOpen extends View {
     if (this.role === "viewer") return views.viewer({ props: props() ?? {}, fit: this.fit, body: this.body, note: this.note, handle: this.handle, barHeight: host.BAR, act: this.viewerActs() });
     if (this.role === "markdown") return views.markdownViewer({ props: props() ?? {}, note: this.note, handle: this.handle, barHeight: host.BAR, act: this.viewerActs() });
     if (this.role === "gallery") return views.gallery(this.galleryUi());
-    if (this.role === "menu" || this.role === "codex") return views.menu({ items: this.items(), heading: this.heading, note: this.note, at: this.at, handle: this.handle, act: { choose: (i, cx) => this.choose(i, cx), key: (e, cx) => this.menuKey(e, cx) } });
+    if (this.role === "menu" || this.role === "codex") return views.menu({ items: this.items(), heading: this.heading, note: this.note, at: this.at, handle: this.handle, act: { choose: (i, cx) => this.choose(i, cx), reveal: (target, cx) => this.reveal(target, cx), key: (e, cx) => this.menuKey(e, cx) } });
     if (this.role === "forwards")
       return views.forwardsList({
         forwards: host.forwards().map((r) => ({ ...r, ...host.usage(r) })),

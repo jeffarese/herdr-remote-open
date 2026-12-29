@@ -41,16 +41,26 @@ function button(t, id, name, tip, onClick, label) {
     .when(Boolean(label), (el) => el.child(div().text_size(11.5).child(label)));
 }
 
+function finderLabel(target) {
+  if (target.machine) return "Show local copy in Finder";
+  return target.directory ? "Open folder in Finder" : "Show in Finder";
+}
+
+function finderButton(t, id, target, onClick, shortcut = true) {
+  return button(t, id, "folder", finderLabel(target) + (shortcut ? " (⌘R)" : ""), onClick);
+}
+
 // ---------------------------------------------------------------------------
 // The viewer: a floating window with the picture and a title bar to drag it by.
 
 export function viewer(ui) {
   const t = theme();
   const p = ui.props;
-  const from = p.machine ?? "this Mac";
   const natural = p.w > 0 && p.h > 0 ? { w: p.w, h: p.h } : null;
   // Opened from the gallery: the images it showed, to step through.
   const set = Array.isArray(p.set?.paths) && p.set.paths.length > 1 && Number.isInteger(p.set.at) ? p.set : null;
+  const details = [p.machine ?? "this Mac", natural && `${natural.w}×${natural.h}`,
+    set && `${set.at + 1} of ${set.paths.length}`, p.machine && "local copy"].filter(Boolean).join(" · ");
   let pic = image(p.file);
   if (ui.fit) {
     const room = ui.body ? fit(natural?.w ?? 0, natural?.h ?? 0, ui.body.width - 16, ui.body.height - 16) : null;
@@ -75,8 +85,8 @@ export function viewer(ui) {
         .min_w(0)
         .gap(6)
         .items_baseline()
-        .child(div().flex_shrink_0().font_semibold().whitespace_nowrap().child(p.name))
-        .child(div().min_w(0).truncate().text_size(11.5).text_color(t.dim).tooltip(p.path).child(ui.note ?? `${from}${natural ? ` · ${natural.w}×${natural.h}` : ""}${set ? ` · ${set.at + 1} of ${set.paths.length}` : ""}`)),
+        .child(div().min_w(0).font_semibold().truncate().tooltip(p.path).child(p.name))
+        .child(div().min_w(0).truncate().text_size(11.5).text_color(t.dim).tooltip(p.path).child(ui.note ?? details)),
     )
     .when(Boolean(set), (el) =>
       el
@@ -87,6 +97,7 @@ export function viewer(ui) {
     .child(button(t, "ro-copy", "copy", "Copy image", (cx) => ui.act.copy(cx)))
     .child(button(t, "ro-save", "download", "Save to Downloads", (cx) => ui.act.save(cx)))
     .when(Boolean(p.terminal), (el) => el.child(button(t, "ro-gallery-btn", "gallery", "All images in this terminal", (cx) => ui.act.gallery(cx))))
+    .child(finderButton(t, "ro-finder", p, ui.act.reveal))
     .child(button(t, "ro-open", "external", "Open in its app", (cx) => ui.act.openApp(cx)))
     .child(button(t, "ro-close", "x", "Close (Esc)", (cx) => ui.act.close(cx)));
 
@@ -139,12 +150,13 @@ export function markdownViewer(ui) {
         .min_w(0)
         .gap(6)
         .items_baseline()
-        .child(div().flex_shrink_0().font_semibold().whitespace_nowrap().child(p.name))
-        .child(div().min_w(0).truncate().text_size(11.5).text_color(t.dim).tooltip(p.path).child(ui.note ?? p.machine ?? "this Mac")),
+        .child(div().min_w(0).font_semibold().truncate().tooltip(p.path).child(p.name))
+        .child(div().min_w(0).truncate().text_size(11.5).text_color(t.dim).tooltip(p.path).child(ui.note ?? (p.machine ? `${p.machine} · local copy` : "this Mac"))),
     )
     .child(button(t, "ro-copy", "copy", "Copy the markdown", (cx) => ui.act.copyText(cx)))
     .child(button(t, "ro-save", "download", "Save to Downloads", (cx) => ui.act.save(cx)))
     .when(Boolean(p.terminal), (el) => el.child(button(t, "ro-gallery-btn", "gallery", "All images in this terminal", (cx) => ui.act.gallery(cx))))
+    .child(finderButton(t, "ro-finder", p, ui.act.reveal))
     .child(button(t, "ro-open", "external", "Open in its app", (cx) => ui.act.openApp(cx)))
     .child(button(t, "ro-close", "x", "Close (Esc)", (cx) => ui.act.close(cx)));
 
@@ -181,6 +193,7 @@ export const MENU_ROW = 31;
 export function menu(ui) {
   const t = theme();
   const list = ui.items;
+  const selected = list[ui.at]?.finder;
   return v_flex()
     .id("ro-menu")
     .track_focus(ui.handle)
@@ -191,7 +204,11 @@ export function menu(ui) {
     .bg(t.popover)
     .text_size(12.8)
     .on_key_down((e, cx) => ui.act.key(e, cx))
-    .when(Boolean(ui.heading), el => el.child(div().flex_none().px(9).py(7).font_semibold().text_color(t.foreground).truncate().child(ui.heading)))
+    .when(Boolean(ui.heading), el => el.child(
+      h_flex().flex_none().items_center().gap(8).px(9).py(7).text_color(t.foreground)
+        .child(div().flex_1().min_w(0).font_semibold().truncate().child(ui.heading))
+        .when(Boolean(selected), row => row.child(div().flex_none().text_size(11).opacity(0.7).child(`${finderLabel(selected)}  ⌘R`))),
+    ))
     .children(
       list.map((it, i) =>
         v_flex()
@@ -216,7 +233,8 @@ export function menu(ui) {
                   .child(div().truncate().child(it.label))
                   .when(Boolean(it.detail), el => el.child(div().truncate().text_size(11).text_color(t.muted).child(it.detail))),
               )
-              .child(div().flex_none().text_size(11).text_color(t.dim).child(it.hint ?? "")),
+              .when(Boolean(it.hint), el => el.child(div().flex_none().text_size(11).text_color(t.dim).child(it.hint)))
+              .when(Boolean(it.finder), el => el.child(finderButton(t, `mi-finder-${i}`, it.finder, cx => ui.act.reveal(it.finder, cx)))),
           ),
       ),
     )
@@ -265,7 +283,9 @@ function tile(t, it, i, ui) {
         .justify_center()
         .child(pic),
     )
-    .child(div().w_full().truncate().px(2).text_size(11.5).text_color(t.foreground).child(it.name));
+    .child(h_flex().w_full().items_center().gap(2)
+      .child(div().flex_1().min_w(0).truncate().px(2).text_size(11.5).text_color(t.foreground).child(it.name))
+      .child(finderButton(t, `gt-finder-${i}`, ui, cx => ui.act.reveal(it.path, cx), false)));
 }
 
 export function gallery(ui) {
@@ -292,6 +312,7 @@ export function gallery(ui) {
         .child(div().flex_shrink_0().font_semibold().whitespace_nowrap().child("All images"))
         .child(div().min_w(0).truncate().text_size(11.5).text_color(t.dim).tooltip(ui.from).child(ui.status)),
     )
+    .when(Boolean(ui.folder), el => el.child(finderButton(t, "ro-finder", ui.folder, ui.act.folder)))
     .child(button(t, "ro-reload", "refresh", "Look again (R)", (cx) => ui.act.reload(cx)))
     .child(button(t, "ro-close", "x", "Close (Esc)", (cx) => ui.act.close(cx)));
 

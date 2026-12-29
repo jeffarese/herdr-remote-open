@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **Show in Finder.** Click the folder button beside a terminal file, Codex link or
+  gallery tile, or press ⌘R in a viewer or on a selected menu row. Finder selects the
+  original local file. For a remote file, the button says **Show local copy in Finder**.
+- **HTML in the browser.** ⌘-click an HTML path or choose it in **Codex links…**.
+  Local pages keep their neighboring assets. Remote pages use a sandboxed preview.
+  The picker also recognizes progress messages and visible Codex sidebar tabs.
+
 - **Codex links.** Shift+right-click a Codex pane and choose **Codex links…** to see
   the paths behind file captions in the visible reply. The picker also opens from the
   command palette. It can save ZIPs and DMGs to Downloads and show a linked folder as

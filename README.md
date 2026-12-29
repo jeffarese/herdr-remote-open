@@ -34,7 +34,9 @@ a pretend machine on the same Mac, and every session in them is made up
 | You ⌘-click a `localhost` link or a sign-in link it printed | Forwards the port as above, then opens the page |
 | You ⌘-click the path of an image, markdown, PDF or text file it printed | Copies it here and shows it, as above |
 | Fullscreen Codex shows a blue caption in place of a file path | **Shift+right-click → Codex links…** lists the visible file links with their paths |
-| You right-click the terminal | The menu offers the last images and markdown files it printed, one click to view, and **All images…** for every one as tiles |
+| You click the folder icon beside a file or in a preview | Finder selects the original on this Mac or a clearly labeled local copy from another machine |
+| You ⌘-click an HTML path | The browser opens the original local page or a sandboxed preview of a remote page |
+| You right-click the terminal | The menu offers recent files and **All images…** for images and Markdown as tiles |
 
 ## Contents
 
@@ -49,6 +51,10 @@ a pretend machine on the same Mac, and every session in them is made up
 - [Works well with](#works-well-with)
 
 ## Install
+
+Already installed? Double-click **Update Remote Open.command** in this folder, or run
+`./install.sh --update-only`. It checks the mod before copying, verifies the installed files
+and leaves your layouts and other machines alone. Herdr reloads it automatically.
 
 You need the Herdr app, 0.1.18 or newer, with machines added over ssh (`hc machine ls` lists them), `python3` here,
 and ssh from this Mac to each machine that never asks a question: your key in the agent or the
@@ -124,14 +130,25 @@ herdr-open http://localhost:5173
 | `runs/w46/loss.png`, `~/shots/a.png`, `/tmp/chart.svg` | Copies the image here and shows it in the viewer |
 | `docs/plan.md`, `notes.md:12`, `README.md#L5` | Shows the markdown rendered; the line isn't used |
 | `report.pdf`, `out.csv`, `app.log:88` | Copies it here and opens it in its Mac app |
-| `.codex-artifacts/demo.html`, `.codex-artifacts/demo.zip`, `.codex-artifacts/Launch.command` | Previews the standalone page, saves the ZIP to Downloads, or shows the launcher as text |
+| `demo/index.html` or `report.htm` | Shows a sandboxed preview in your browser |
+| `.codex-artifacts/demo.zip`, `.codex-artifacts/Launch.command` | Saves the ZIP to Downloads or shows the launcher as text |
 
-A relative path is looked up in the pane's current folder on that machine. Every other click stays
-Herdr's: any link or path in this Mac's own terminals, ordinary web links, other kinds of file.
+A relative path is looked up in the pane's current folder on that machine. In this Mac's
+terminals Remote Open handles HTML paths. Herdr handles other local clicks as usual.
+
+**Show in Finder.** Shift+right-click a terminal and click the folder icon beside a file.
+The same button is in **Codex links…**, beside each gallery filename and in the image and
+Markdown title bars. Press **⌘R** on a selected menu row or in either viewer. Finder selects
+the original local file in its folder. A local folder link opens that folder in Finder.
+
+For a remote file, **Show local copy in Finder** selects the full-size copy on this Mac.
+The viewer reuses its copy. A menu or gallery fetches one on demand. These copies expire
+after three days. Use **Save** for a permanent copy in Downloads. A remote folder has no
+local counterpart, so its gallery offers Finder on the individual files.
 
 **Open a Codex link.** Fullscreen Codex can draw a blue caption like **Before and after**
 without sending its destination to the terminal. Codex handles a click on the caption itself.
-Leave the reply on screen and **Shift+right-click → Codex links…**, or choose **Codex links
+Leave the reply or its sidebar tab on screen and **Shift+right-click → Codex links…**, or choose **Codex links
 in this terminal** in the command palette (`remote-open:codex` for a key binding). Check the
 machine and path, then click a row or use ↑, ↓ and Enter. Esc closes the list.
 
@@ -140,13 +157,19 @@ file to Downloads from any project folder, without unpacking or mounting it. **G
 opens a linked folder's images and Markdown in Herdr. It skips hidden files, symbolic links
 and subfolders. Press R to refresh the folder.
 
-Inside `.codex-artifacts/`, **Preview HTML** opens a standalone page in a sandboxed browser
-frame. Scripts can run inside it. The preview doesn't copy neighboring files, so use a localhost
-server for a multi-file site. **View source** opens a text copy of a `.command` file in TextEdit.
-To run a demo, start it yourself on its machine and open its localhost URL.
+**Open HTML in a browser.** If Codex shows source code in the sidebar, use **Codex links…**
+and choose the HTML row. For a printed path, ⌘-click it directly. On this Mac **Open in browser**
+keeps the original location so nearby images, styles and scripts can load. On another machine
+**Preview HTML** copies only the requested page into a sandboxed browser frame. Scripts can
+run inside it. For a remote site with several files, open its localhost URL instead.
+
+The picker can also show other local files in Finder, including source files, and fetch a
+local copy of a remote `.pptx`, `.docx` or `.xlsx`. Inside `.codex-artifacts/`, **View source**
+opens a text copy of a `.command` file in TextEdit.
 
 The picker needs Python 3, `hc` and saved Codex history on the machine running Codex. Only when
-you open the picker, it checks that terminal's screen against final replies in up to 12 recent
+you open the picker, it checks visible captions and sidebar tab names against progress messages
+and final replies in up to 12 recent
 interactive sessions in the same folder (the last 4 MiB of each). It uses the Codex SQLite
 index and session logs under `CODEX_HOME` or `~/.codex`. An explicit `codex resume <id>` narrows
 the search to that session. Only matching captions and paths come back. If different replies tie,
@@ -155,8 +178,8 @@ affect this lookup. A visible path still works with ⌘-click independently of t
 
 **See an image.** A program that opens an image (`xdg-open chart.png`, Python's `webbrowser`, or
 `herdr-open chart.png`) shows it in the floating viewer. For one a program only printed, ⌘-click
-its path, or right-click the terminal: the menu lists the four newest images and markdown files
-on its screen that exist on that machine, macOS screenshots with spaces in their names too. In a
+its path, or right-click the terminal. The menu lists the four newest supported files on its
+screen, including images, Markdown, HTML, PDFs, text files and Office documents. In a
 pane that sends right-clicks to its program, as Claude Code's fullscreen view does,
 Shift+right-click.
 
@@ -173,7 +196,8 @@ it for the focused terminal without the menu, and so does the key command `remot
 **Read a markdown file.** The same goes for `.md` and `.markdown`: an agent's `Write(…/notes.md)`
 on screen is one ⌘-click or right-click away. It opens rendered in its own floating window, with text you
 can select, **Copy** (the markdown source), **Save** to Downloads, **Open in its app** and Esc to
-close. Web links open in the browser; links to other files don't. A file over 2 MB opens in its Mac
+close. Web and HTML links open in the browser. Relative HTML links resolve from the original
+document's folder. A file over 2 MB opens in its Mac
 app instead.
 
 Agents can be told to use it. A line like this in a remote machine's `CLAUDE.md` does it:
@@ -191,6 +215,7 @@ size in pixels.
 | Copy | Put the image on the clipboard, to paste into Slack, Mail, Notes |
 | Save | Copy it to `~/Downloads`, as `shot (2).png` when the name is taken; never replaces a file |
 | Open | Open it in its Mac app, usually Preview, to annotate or crop |
+| Folder (⌘R) | Select the original local file or the remote image's local copy in Finder |
 | ‹ › (← →, or the mouse's back and forward buttons) | The gallery's previous or next image, when opened from the gallery |
 | × (Esc) | Close it |
 
@@ -241,9 +266,9 @@ left behind (a herdr-open that was killed) are swept after two minutes.
 
 **⌘-clicks.** Herdr offers a mod the links and paths it detects in a terminal (`link_handlers` in
 `mod.json` says which: localhost and sign-in links, and paths ending in a type remote-open opens).
-`link.js` passes on every click from this Mac's own terminals and every one that isn't a
-forwardable page or an openable file, and Herdr opens those as it always did. One it keeps is
-left for the watcher, which does the same as for a request: Herdr runs a link handler without a
+`link.js` sends local HTML files straight to the web browser and passes other local clicks on
+to Herdr. It hands remote clicks on forwardable pages or supported files to the watcher.
+Herdr runs a link handler without a
 view, and the watcher is the copy that holds the forwards. In a layout without the watcher,
 `link.js` waits a second for one and then does it itself. Only the Mac you clicked on acts, so
 there is no election.
@@ -293,7 +318,7 @@ its tile is made.
 - **⌘-clicks need Herdr 0.1.17**, where mods first got them, and reach remote-open only for what
   Herdr itself takes for a link or a path: a bare file name without a folder isn't one. A
   relative path is resolved against the pane's current folder, which a program may have left.
-  Clicks in this Mac's own terminals are never taken.
+  In this Mac's own terminals only HTML paths go to Remote Open.
 - **On macOS, only programs that read `BROWSER`** reach herdr-open: Python's `webbrowser`, `gh`,
   `gcloud`, many Node CLIs. Programs that call `/usr/bin/open` directly still open on that Mac.
   `herdr-open` always works. On Linux, `xdg-open` is covered too.
@@ -313,7 +338,8 @@ its tile is made.
   put a request on a terminal. The most it gets is a page in your browser, a forwarded port, and a
   copied image, markdown, PDF or text file. Only `http`/`https` URLs open automatically.
   Copies carry the quarantine flag. A click on a Codex artifact can also save a ZIP or DMG, show
-  launcher source or preview HTML in a sandboxed frame with an opaque origin. No launcher
+  launcher source or preview remote HTML in a sandboxed frame with an opaque origin. Local
+  HTML opens directly in the browser when you explicitly choose it. No launcher
   executes and no archive is extracted. Only preview pages you trust, as scripts can still
   make network requests.
 - **Forwards** listen on `127.0.0.1` only, from port 1024 up. While one runs, that port on this Mac

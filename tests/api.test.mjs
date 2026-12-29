@@ -26,6 +26,7 @@ test("the views only call methods gpui-kit has", { skip: !dts && "no gpui-kit.d.
     views.markdownViewer({ props: { name: "notes.md", path: "/n/notes.md", machine: "studio", text: "# Notes\n\n- one" }, note: null, handle, barHeight: 36, act }),
     views.markdownViewer({ props: { name: "notes.md", path: "/n/notes.md", machine: null, text: "" }, note: "Copied", handle, barHeight: 36, act }),
     views.menu({ items: [{ label: "Open a.png", file: "image", busy: true }, { label: "Open notes.md", file: "markdown" }, { label: "Zoom", icon: "square", sep: true, hint: "⌘Z" }], at: 0, handle, act }),
+    views.menu({ heading: "Codex links · this Mac", items: [{ label: "Demo", detail: "demo/index.html", file: "external", hint: "Open in browser", finder: { path: "/demo/index.html" } }], at: 0, handle, act }),
     views.viewer({ props: { ...img, terminal: "studio/t1", cwd: "/tmp", set: { paths: ["/a.png", "/b.png"], at: 0 } }, fit: true, body: null, note: null, handle, barHeight: 36, act }),
     views.markdownViewer({ props: { name: "notes.md", path: "/n/notes.md", machine: "studio", terminal: "studio/t1", cwd: "/tmp", text: "# Notes" }, note: null, handle, barHeight: 36, act }),
     views.gallery({
@@ -35,7 +36,7 @@ test("the views only call methods gpui-kit has", { skip: !dts && "no gpui-kit.d.
         { path: "/c.png", name: "c.png", kind: "image", state: "failed", why: "no" },
         { path: "/n.md", name: "n.md", kind: "markdown", state: "ready" },
       ],
-      from: "t4",
+      from: "t4", folder: { path: "/shots", directory: true },
       status: "t4 · 3 images, 1 markdown file",
       handle,
       barHeight: 36,

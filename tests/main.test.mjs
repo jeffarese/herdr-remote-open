@@ -707,7 +707,7 @@ test("⌘-clicks that aren't ours are passed on untouched", async () => {
   assert.equal(await handleLink(click(page("http://localhost:5173/"), here)), "pass");
   assert.equal(await handleLink(click({ kind: "file", raw: "shot.png", path: "/Users/me/shot.png" }, here)), "pass");
   assert.equal(await handleLink(click(page("https://example.com/localhost"))), "pass");
-  assert.equal(await handleLink(click({ kind: "file", raw: "build/index.html", path: null })), "pass");
+  assert.equal(await handleLink(click({ kind: "file", raw: "build/index.html.js", path: null })), "pass");
   assert.equal(await handleLink({}), "pass");
   assert.deepEqual(world.execs, []);
   assert.deepEqual(world.notes, []);
@@ -1408,7 +1408,7 @@ test("Codex previews are isolated, launchers are text and ZIPs only go to Downlo
   const frame = ran("/bin/sh").find(([, args]) => args[1].includes("<iframe"))[1];
   assert.match(frame[1], /sandbox="allow-scripts" src="data:text\/html;charset=utf-8;base64,/);
   assert.equal(disk.has(frame[3]), false, "raw copy discarded");
-  assert.deepEqual(ran("/usr/bin/open")[0][1], [frame[4]]);
+  assert.deepEqual(ran("/usr/bin/open")[0][1], ["-b", "com.apple.Safari", frame[4]]);
   assert.ok(ran("/usr/bin/xattr").some(([, args]) => args[3] === frame[4]));
   assert.equal(await open("Launch.command"), "handled");
   const source = ran("/usr/bin/open")[1][1];
@@ -1490,4 +1490,248 @@ test("the Codex picker saves builds without launching them and opens a linked fo
   await cx.settle();
   assert.equal(world.overlays.at(-1).props.path, "/home/workspace/project/docs/images/map.png");
   assert.equal(world.overlays.at(-1).props.directory, world.props.directory);
+});
+
+test("the Finder button and ⌘R select local originals or the actual remote viewer copy, never opening the file", async () => {
+  for (const view of ["image", "markdown"]) {
+    for (const machine of [null, "studio"]) {
+      host();
+      const cx = makeCx();
+      const name = view === "image" ? "My shot (2).png" : "notes.md";
+      const path = "/private/tmp/demo/" + name;
+      const local = "/home/me/.config/herdr-app/data/remote-open/cache/q-d4-" + name;
+      world.props = { view, path, local, machine, name, file: "cached.png", text: "# Demo", overlay: "o4" };
+      const viewer = new RemoteOpen();
+      viewer.init({}, cx);
+      const tree = viewer.render();
+      const button = byId(tree, "ro-finder");
+      assert.equal(button.tip, (machine ? "Show local copy in Finder" : "Show in Finder") + " (⌘R)");
+      button.handlers.on_click({}, cx);
+      await cx.settle();
+      tree.handlers.on_key_down({ key: "r", keystroke: "cmd-r" }, cx);
+      await cx.settle();
+      const expected = ["-R", machine ? local : path];
+      assert.deepEqual(ran("/usr/bin/open").map(([, args]) => args), [expected, expected]);
+      assert.equal(world.execs.length, 2, "no file transfer or shell");
+      assert.deepEqual(world.closed, []);
+      assert.deepEqual(world.notes, []);
+    }
+  }
+});
+
+test("Shift+right-click offers Finder beside a viewed image and opens a visible HTML file in a browser", async () => {
+  host();
+  Object.assign(_state, { owner: null, beat: 0, inbox: [] });
+  const image = "/private/tmp/slide-library/anim/motion1.png";
+  const page = "/private/tmp/slide-library/deck 1/index.html";
+  world.screen = '8 tool calls · Viewed image ' + image + '\n"' + page + '"';
+  world.present = new Set([image, page]);
+  world.panes = [{ pane: "p5", terminal: "t5" }];
+  world.terminals = [{ address: "t5", cwd: "/tmp" }];
+  world.props = { tab: "pane", target: { pane: "p5", terminal: "t5" }, overlay: "o1" };
+  const cx = makeCx();
+  const menu = new RemoteOpen();
+  menu.init({}, cx);
+  await cx.settle();
+  assert.deepEqual(menu.items().slice(0, 3).map(i => i.label), ["Open index.html", "Open motion1.png", "All images…"]);
+  assert.equal(menu.items()[2].hint, "1", "HTML stays out of the gallery");
+  const tree = menu.render();
+  assert.equal(byId(tree, "mi-finder-2"), null);
+  let stopped = 0;
+  cx.stop_propagation = () => { stopped++; };
+  byId(tree, "mi-finder-1").handlers.on_click({}, cx);
+  await cx.settle();
+  assert.equal(stopped, 1, "the folder click must not open the preview");
+  assert.deepEqual(ran("/usr/bin/open")[0][1], ["-R", image]);
+  assert.deepEqual(world.closed, ["o1"]);
+  assert.equal(world.overlays.length, 0);
+  menu.choose(0, cx);
+  await cx.settle();
+  assert.deepEqual(ran("/usr/bin/open")[1][1], ["-b", "com.apple.Safari", page]);
+  assert.equal(ran("/bin/cp").length, 0, "relative assets stay beside the original HTML");
+});
+
+test("a local HTML click uses the system web browser and passes the original path as one argument", async () => {
+  host();
+  const browser = "/Applications/Test Browser.app";
+  const base = world.exec;
+  world.exec = async (cmd, args, opts) => cmd === "/usr/bin/osascript" ? { code: 0, stdout: browser + "\n" } : base(cmd, args, opts);
+  const here = { terminal: "t4", machine: null, cwd: "/app" };
+  for (const link of [page("file:///tmp/My%20Page.htm"), { kind: "file", raw: "./build/index.html", path: null }]) {
+    assert.equal(await handleLink(click(link, here)), "handled");
+  }
+  assert.deepEqual(ran("/usr/bin/open").map(([, args]) => args), [
+    ["-a", browser, "/tmp/My Page.htm"], ["-a", browser, "/app/build/index.html"],
+  ]);
+  assert.equal(ran("/bin/sh").length, 0);
+  assert.equal(localStorage.getItem(m.CLICKS), null);
+  assert.deepEqual(world.notes, []);
+});
+
+test("the local Codex picker reveals a linked folder or any file without invoking its primary action", async () => {
+  host();
+  world.terminals = [{ address: "t5", foreground: { cwd: "/app" } }];
+  world.props = { view: "codex", target: { terminal: "t5" }, overlay: "o2" };
+  const base = world.exec;
+  world.exec = async (cmd, args, opts) => cmd !== "/usr/bin/env" ? base(cmd, args, opts) : {
+    code: 0, stdout: JSON.stringify([
+      ["Demo", "examples/index.html"], ["Slides", "Slides%201.pptx"], ["Folder", "file:///tmp/day%201", true],
+      ["Build", "a.zip"], ["Source", "src/main.ts:7"], ["Script", "/tmp/script.command"],
+      ["Website", "https://example.com/"], ["Other host", "file://untrusted/test.html"],
+    ]),
+  };
+  const cx = makeCx();
+  const picker = new RemoteOpen();
+  picker.init({}, cx);
+  await cx.settle();
+  assert.deepEqual(picker.items().map(it => it.hint), ["Open in browser", "Finder", "Gallery", "Save ZIP", "Finder", "Finder"]);
+  const tree = picker.render();
+  for (const i of [0, 1, 2, 3]) {
+    byId(tree, "mi-finder-" + i).handlers.on_click({}, cx);
+    await cx.settle();
+  }
+  picker.at = 4;
+  picker.menuKey({ key: "r", keystroke: "cmd-r" }, cx);
+  await cx.settle();
+  picker.choose(5, cx);
+  await cx.settle();
+  assert.deepEqual(ran("/usr/bin/open").map(([, args]) => args), [
+    ["-R", "/app/examples/index.html"], ["-R", "/app/Slides 1.pptx"], ["-b", "com.apple.finder", "/tmp/day 1"],
+    ["-R", "/app/a.zip"], ["-R", "/app/src/main.ts"], ["-R", "/tmp/script.command"],
+  ]);
+  assert.equal(world.overlays.length, 0);
+  assert.equal(ran("/bin/cp").length, 0);
+  assert.equal(ran("/usr/bin/osascript").length, 0);
+});
+
+test("a remote gallery folder button fetches and selects the full copy rather than its thumbnail", async () => {
+  const full = png(800, 640);
+  host({ wc: String(full.length), b64: full.toString("base64") });
+  world.screen = "/tmp/motion1.png";
+  world.present = new Set([world.screen]);
+  const { g, cx } = await gallery("studio/t5");
+  const tree = g.render();
+  const button = byId(tree, "gt-finder-0");
+  assert.equal(button.tip, "Show local copy in Finder");
+  button.handlers.on_click({}, cx);
+  await cx.settle();
+  const [, args, options] = ran("/usr/bin/open")[0];
+  assert.equal(args[0], "-R");
+  assert.match(args[1], /\/data\/remote-open\/cache\/.*-motion1\.png$/);
+  assert.equal(options.on, undefined, "Finder always runs here");
+  assert.deepEqual(Buffer.from(disk.get(args[1])), full);
+  assert.ok(ran("/usr/bin/xattr").some(([, a]) => a.at(-1) === args[1]));
+  assert.equal(world.overlays.length, 0);
+  assert.deepEqual(world.closed, []);
+});
+
+test("remote Codex shows local copies, never the remote folder or an unsupported program", async () => {
+  host({ wc: "3", b64: "YWJj" });
+  world.terminals = [{ address: "studio/t5", foreground: { cwd: "/app" } }];
+  world.props = { view: "codex", target: { terminal: "studio/t5" }, overlay: "o4" };
+  const base = world.exec;
+  world.exec = async (cmd, args, opts) => cmd !== "/usr/bin/env" ? base(cmd, args, opts) : {
+    code: 0, stdout: JSON.stringify([["Deck", "deck.pptx"], ["Folder", "/tmp/foo", true], ["Ignore", "run.sh"]]),
+  };
+  const cx = makeCx();
+  const picker = new RemoteOpen();
+  picker.init({}, cx);
+  await cx.settle();
+  assert.deepEqual(picker.items().map(i => i.hint), ["Local copy", "Gallery"]);
+  const tree = picker.render();
+  assert.equal(byId(tree, "mi-finder-1"), null, "never offer a remote directory as a local path");
+  assert.match(byId(tree, "mi-finder-0").tip, /local copy/);
+  picker.choose(0, cx);
+  await cx.settle();
+  assert.equal(ran("/bin/sh")[0][2].on, "studio");
+  const [, args] = ran("/usr/bin/open")[0];
+  assert.equal(args[0], "-R");
+  assert.match(args[1], /\/cache\/.*-deck\.pptx$/);
+  await assert.rejects(() => hostjs.revealInFinder({ machine: "studio", path: "/app/run.sh" }), /No local copy/);
+  await assert.rejects(() => hostjs.revealInFinder({ path: "-a" }), /No file/);
+  assert.equal(ran("/usr/bin/open").length, 1);
+});
+
+test("Finder errors leave the menu ready to retry and a closed menu discards late transfers", async () => {
+  host();
+  world.props = { tab: "pane", target: { terminal: "t2" }, overlay: "o2" };
+  const cx = makeCx();
+  const menu = new RemoteOpen();
+  menu.role = "menu";
+  world.exec = async () => ({ code: 1 });
+  menu.reveal({ path: "/tmp/missing.png" }, cx);
+  await cx.settle();
+  assert.equal(world.notes.at(-1).title, "Couldn't show in Finder");
+  assert.deepEqual(world.closed, []);
+  assert.equal(menu.busy, null);
+  let resolve;
+  const promise = new Promise(done => { resolve = done; });
+  world.exec = async (cmd, args) => args[1].includes("wc -c") ? promise : { code: 0, stdout: "YWJj" };
+  menu.reveal({ machine: "studio", path: "/tmp/motion1.png" }, cx);
+  await Promise.resolve();
+  menu.close();
+  resolve({ code: 0, stdout: "3" });
+  await cx.settle();
+  assert.equal(ran("/usr/bin/open").length, 1);
+});
+
+test("HTML links in Markdown resolve beside the source document, with a browser fallback", async () => {
+  for (const machine of [null, "studio"]) {
+    host({ wc: "3", b64: "YWJj" });
+    world.props = { view: "markdown", machine, path: "/app/docs/notes.md", local: "/cache/notes.md", overlay: "o1" };
+    const base = world.exec;
+    world.exec = async (cmd, args, opts) => {
+      if (cmd === "/usr/bin/osascript") return { code: 0, stdout: "/Applications/Preferred.app" };
+      if (cmd === "/usr/bin/open" && args[0] === "-a") return { code: 1 };
+      return base(cmd, args, opts);
+    };
+    const cx = makeCx();
+    const viewer = new RemoteOpen();
+    viewer.init({}, cx);
+    const actions = viewer.viewerActs();
+    for (const url of ["#section", "run.command", "file://elsewhere/test.html", "javascript:test.html", "//other/demo.html"]) actions.link(url, cx);
+    await cx.settle();
+    assert.deepEqual(world.execs, []);
+    actions.link("../My%20demo/index.html", cx);
+    await cx.settle();
+    const original = "/app/My demo/index.html";
+    const opens = ran("/usr/bin/open").map(([, args]) => args);
+    assert.deepEqual(opens[0].slice(0, 2), ["-a", "/Applications/Preferred.app"]);
+    assert.deepEqual(opens[1], ["-b", "com.apple.Safari", opens[0][2]]);
+    if (machine) {
+      const check = ran("/bin/sh")[0];
+      assert.equal(check[1].at(-1), original);
+      assert.equal(check[2].on, machine);
+      assert.match(opens[0][2], /\/cache\/.*-index\.html$/);
+      assert.ok(ran("/bin/sh").some(([, args]) => args[1].includes('sandbox="allow-scripts"') && args.at(-1) === opens[0][2]));
+    } else {
+      assert.equal(opens[0][2], original);
+      assert.equal(ran("/bin/sh").length, 0);
+    }
+    assert.deepEqual(world.notes, []);
+  }
+});
+
+test("a local gallery opens its real folder and a tile reveals the file that was drawn", async () => {
+  host();
+  const directory = "/tmp/my photos";
+  world.props = { view: "gallery", directory, terminal: "t5", overlay: "o7" };
+  const base = world.exec;
+  world.exec = async (cmd, args, opts) => cmd === "/usr/bin/env" ? { code: 0, stdout: '["a.png","b.png"]' } : base(cmd, args, opts);
+  const cx = makeCx();
+  const gallery = new RemoteOpen();
+  gallery.init({}, cx);
+  await cx.settle();
+  const tree = gallery.render();
+  assert.equal(byId(tree, "ro-finder").tip, "Open folder in Finder (⌘R)");
+  tree.handlers.on_key_down({ key: "r", keystroke: "cmd-r" }, cx);
+  await cx.settle();
+  gallery.tiles.reverse();
+  byId(tree, "gt-finder-1").handlers.on_click({}, cx);
+  await cx.settle();
+  assert.deepEqual(ran("/usr/bin/open").map(([, args]) => args), [
+    ["-b", "com.apple.finder", directory], ["-R", directory + "/b.png"],
+  ]);
+  assert.equal(ran("/usr/bin/env").length, 1, "⌘R does not reload the gallery");
+  assert.deepEqual(world.overlays, []);
 });
